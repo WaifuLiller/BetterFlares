@@ -1,0 +1,4 @@
+using System.IO; using UnityEditor; using UnityEngine; using UnityEngine.Rendering;
+public static class Build { public static void Run() { Directory.CreateDirectory("Out"); PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.StandaloneWindows64,false); PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneWindows64,new[]{GraphicsDeviceType.Direct3D11,GraphicsDeviceType.Direct3D12,GraphicsDeviceType.Vulkan});
+ GraphicsSettings.defaultRenderPipeline=null; var b=new AssetBundleBuild{assetBundleName="flares.bundle",assetNames=new[]{"Assets/Look/RibbonSmoke.shader","Assets/Look/RibbonGlow.shader"}};
+ var m=BuildPipeline.BuildAssetBundles("Out",new[]{b},BuildAssetBundleOptions.ChunkBasedCompression|BuildAssetBundleOptions.StrictMode|BuildAssetBundleOptions.ForceRebuildAssetBundle,BuildTarget.StandaloneWindows64); Debug.Log("RIBBON bundle "+(m!=null)); } }

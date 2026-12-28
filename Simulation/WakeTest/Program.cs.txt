@@ -1,0 +1,209 @@
+using System; using System.Diagnostics; using System.IO; using System.IO.Compression; using System.Reflection; using BetterFlares; using V = UnityEngine.Vector3;
+static class P
+{
+    const float Span = 75, Speed = 150, Rho = 1.15f, Mass = 172645, G = 9.81f, FPS = 60;
+    static byte[] raw; static int bad;
+    static void Ok(bool ok, string s) { Console.WriteLine((ok ? "  ok   " : "  FAIL ") + s); if (!ok) bad++; }
+    static FlareWake New() => new FlareWake(raw);
+    static object Get(object o, string f) => o.GetType().GetField(f, BindingFlags.NonPublic | BindingFlags.Instance).GetValue(o);
+    static FlareWake.Station St(FlareWake w, int track, int i) => ((FlareWake.Station[])Get(((Array)Get(w, "tracks")).GetValue(track), "Ring"))[i % FlareWake.Kept];
+    static int Total(FlareWake w, int track) => (int)Get(((Array)Get(w, "tracks")).GetValue(track), "Total");
+    static V ex = new V(1, 0, 0), ey = new V(0, 1, 0), ez = new V(0, 0, 1);
+    static V Rot(V v, V ax, double deg) { ax = ax.normalized; float c = (float)Math.Cos(deg * Math.PI / 180), s = (float)Math.Sin(deg * Math.PI / 180); return v * c + V.Cross(ax, v) * s + ax * (V.Dot(ax, v) * (1 - c)); }
+    // Straight flight; the wing passes 'o' at time 0. Returns the time of the last frame.
+    static float Line(FlareWake w, V o, V f, V u, float len, float span = Span, float speed = Speed, float mass = Mass, int key = 1, float t0 = 0, float g = G)
+    { float t = t0; for (; (t - t0) * speed <= len; t += 1 / FPS) { w.Fly(key, o + f * ((t - t0) * speed), f * speed, u * g, mass, span, Rho, t); w.Begin(); } return t; }
+    static float now0;
+    static V Ask(FlareWake w, byte k, float at, V p, float t) { if (!w.Air(k, at, p, t, out V v)) return new V(float.NaN, 0, 0); return v; }
+
+    static void Main()
+    {
+        var clock = Stopwatch.StartNew();
+        using (var z = new GZipStream(File.OpenRead(Path.Combine(AppContext.BaseDirectory, "../../../../wake.gz")), CompressionMode.Decompress)) { var m = new MemoryStream(); z.CopyTo(m); raw = m.ToArray(); }
+        Table(); Signs(); Smooth(); Orbits(13, 15000, 200); Orbits(Span, Mass, Speed); Attach(); Reuse(); Kinds(); Rotor(); Cost();
+        Console.WriteLine($"{bad} failures, {clock.Elapsed.TotalSeconds:F1} s");
+    }
+
+    static void Table()
+    {
+        Console.WriteLine("TABLE against theory (span 1, circulation 1)");
+        var w = New(); float[] T = (float[])Get(w, "times"), S = (float[])Get(w, "sunk"); var q = (short[])Get(w, "table"); float unit = (float)Get(w, "unit"), wide = (float)Get(w, "wide"), high = (float)Get(w, "high"); int ny = (int)Get(w, "ny"), nz = (int)Get(w, "nz"), nt = T.Length;
+        double Y(int t, int a, int b) => q[((t * nz + b) * ny + a) * 2] * (double)unit; double Z(int t, int a, int b) => q[((t * nz + b) * ny + a) * 2 + 1] * (double)unit;
+        double hy = wide / (ny - 1.0), hz = 2.0 * high / (nz - 1), loC = 9, hiC = -9, div = 0;
+        for (int t = 0; t < nt; t++)
+        {   // Kelvin: circulation round the right half (counterclockwise from behind) stays 1; minus what a pair leaves outside the box ~0
+            double c = 0, flux = 0; for (int a = 0; a < ny - 1; a++) { c += hy * .5 * (Y(t, a, 0) + Y(t, a + 1, 0) - Y(t, a, nz - 1) - Y(t, a + 1, nz - 1)); flux += hy * .5 * (Z(t, a, nz - 1) + Z(t, a + 1, nz - 1) - Z(t, a, 0) - Z(t, a + 1, 0)); }
+            for (int b = 0; b < nz - 1; b++) { c += hz * .5 * (Z(t, ny - 1, b) + Z(t, ny - 1, b + 1) - Z(t, 0, b) - Z(t, 0, b + 1)); flux += hz * .5 * (Y(t, ny - 1, b) + Y(t, ny - 1, b + 1)); }
+            loC = Math.Min(loC, c); hiC = Math.Max(hiC, c); div = Math.Max(div, Math.Abs(flux));
+        }
+        Ok(loC > .95 && hiC < 1.03, $"circulation of the right half, all slices {loC:F3}..{hiC:F3} (theory 1); net outflow {div:F4}");
+        double w0 = .5 * (Z(0, 0, nz / 2 - 1) + Z(0, 0, nz / 2)); Ok(Math.Abs(w0 + 1) < .1, $"downwash of the fresh sheet at the middle {w0:F3} (elliptic, far behind: -1)");
+        double sink = (S[nt - 1] - S[nt - 5]) / (T[nt - 1] - T[nt - 5]); Ok(Math.Abs(-sink * 2 * Math.PI * .785 - 1) < .1, $"late sink speed {-sink:F4} (1/(2 pi b0) = {1 / (2 * Math.PI * .785):F4})");
+        double top = 0; for (int i = 0; i < q.Length; i += 2) top = Math.Max(top, Math.Sqrt((double)q[i] * q[i] + (double)q[i + 1] * q[i + 1]) * unit); Console.WriteLine($"       fastest in table {top:F2} = {top * 166 / 75:F1} m/s Mercator; ages to {T[nt - 1]:F2} = {T[nt - 1] * 5625 / 166:F0} s Mercator");
+    }
+
+    static void Signs()
+    {
+        Console.WriteLine("SIGNS, circulation, any attitude");
+        var w = New(); now0 = Line(w, default, ez, ey, 900); float gam = St(w, 0, 50).Swirl; double th = Mass * 9.81 / (Rho * Speed * Math.PI / 4 * Span);
+        Ok(Math.Abs(gam / th - 1) < .005, $"circulation {gam:F2} m2/s (theory {th:F2})");
+        var s = St(w, 0, 50); Ok((s.R - ex).magnitude < 1e-5, $"R {s.R} is the plane's right");
+        byte k = 0; float at = 0; w.Find(new V(0, 0, 450), ref k, ref at); Ok(k == 1, "point in the wake found");
+        foreach (float age in new[] { .5f, 5f, 20f, 60f })
+        {
+            float t = 3f + age; float tau = age * gam / 5625, sunk = -tau * .2026f * Span; V A(float x, float y) => Ask(w, k, at, new V(x, y, 450), t);
+            float mid = A(0, sunk).y, r = A(80, sunk).y, l = A(-80, sunk).y; V a = A(20, 6), b = A(-20, 6);
+            Ok(mid < 0 && r > 0 && l > 0 && Math.Abs(a.x + b.x) < 1e-4 && Math.Abs(a.y - b.y) < 1e-4, $"age {age,4} s: middle {mid:F2} (2 line vortices {-2 * gam / (Math.PI * .785 * Span):F2}), outside tips {r:F2}/{l:F2} m/s, mirrored");
+        }
+        // mean over a core-sized ring round the vortex cancels its own swirl: what remains is the other vortex' 1/(2 pi b0)
+        { float t = 3 + 40, sy = 0; float[] T = (float[])Get(w, "times"), S = (float[])Get(w, "sunk"); float tau = 40 * gam / 5625; int i = 0; while (T[i + 1] < tau) i++; float sk = S[i] + (S[i + 1] - S[i]) * (tau - T[i]) / (T[i + 1] - T[i]); for (int j = 0; j < 360; j++) sy += Ask(w, k, at, new V(.393f * 75 + 20 * (float)Math.Cos(j * Math.PI / 180), sk * 75 + 20 * (float)Math.Sin(j * Math.PI / 180), 450), t).y / 360; double e = -gam / (2 * Math.PI * .785 * 75); Ok(Math.Abs(sy / e - 1) < .15, $"air at the vortices, own swirl averaged out: {sy:F3} (theory {e:F3}) m/s"); }
+        double worst = 0; var rnd = new Random(3);
+        for (int n = 0; n < 60; n++)
+        {   // the whole scene turned as one body: the air must turn with it
+            V ax = new V((float)rnd.NextDouble() - .5f, (float)rnd.NextDouble() - .5f, (float)rnd.NextDouble() - .5f); double deg = rnd.NextDouble() * 360; if (n < 12) { ax = ez; deg = n * 30; } else if (n < 24) { ax = ey; deg = n * 30; }
+            V R(V v) => Rot(v, ax, deg); var w2 = New(); Line(w2, default, R(ez), R(ey), 900);
+            for (int m = 0; m < 30; m++) { V p = new V((float)rnd.NextDouble() * 200 - 100, (float)rnd.NextDouble() * 120 - 60, 450); byte k2 = 0; float a2 = 0; w2.Find(R(p), ref k2, ref a2); if (k2 == 0) { worst = 99; continue; } worst = Math.Max(worst, (R(Ask(w, 1, at, p, 13)) - Ask(w2, k2, a2, R(p), 13)).magnitude); }
+        }
+        Ok(worst < .05, $"60 banks and headings: air turns with the plane, worst difference {worst:F4} m/s");
+    }
+
+    static void Smooth()
+    {
+        Console.WriteLine("CONTINUITY (Mercator, m/s)");
+        var w = New(); Line(w, default, ez, ey, 900); byte k = 0; float at = 0; w.Find(new V(0, 0, 450), ref k, ref at); float[] T = (float[])Get(w, "times"), S = (float[])Get(w, "sunk"); float gam = St(w, 0, 50).Swirl, per = gam / 5625;
+        float born = St(w, 0, (int)at).Time + (St(w, 0, (int)at + 1).Time - St(w, 0, (int)at).Time) * (at - (int)at);
+        foreach (int i in new[] { 0, 4, 8, 12, 15 })
+        {
+            float t = born + T[i] / per, side = 0, top = 0, vside = 0, vtop = 0;
+            for (int j = 0; j <= 100; j++) { float z = (S[i] - .59f + 1.18f * j / 100) * 75; V a = Ask(w, k, at, new V(74.99f, z, 450), t), b = Ask(w, k, at, new V(75.01f, z, 450), t); side = Math.Max(side, (a - b).magnitude); vside = Math.Max(vside, a.magnitude);
+                foreach (float e in new[] { -.6f, .6f }) { a = Ask(w, k, at, new V(74 * j / 100f, (S[i] + e * .9998f) * 75, 450), t); b = Ask(w, k, at, new V(74 * j / 100f, (S[i] + e * 1.0002f) * 75, 450), t); top = Math.Max(top, (a - b).magnitude); vtop = Math.Max(vtop, a.magnitude); } }
+            Ok(side < .05f * vside + .01 && top < .05f * vtop + .01, $"age {T[i] / per,5:F1} s: jump at side edge {side:F3} of {vside:F2}, top/bottom {top:F3} of {vtop:F2}");
+        }
+        float jump = 0, big = 0; int pick = 0;
+        for (int i = 0; i < T.Length; i++) for (int j = 0; j < 40; j++) { V p = new V(j * 2, (S[i] + .02f) * 75, 450); float t = born + T[i] / per, e = Math.Max(T[i] / per * 2e-5f, 2e-5f); V a = Ask(w, k, at, p, t - e), b = Ask(w, k, at, p, t + e); if (float.IsNaN(b.x)) { b = default; } jump = Math.Max(jump, (a - b).magnitude); big = Math.Max(big, a.magnitude); }
+        Ok(jump < .02 * big, $"across every table slice, incl. the end: {jump:F4} of {big:F2}");
+        for (int j = 1; j < 100; j++) { float tau = T[1] * j / 100; int i = tau < T[1] ? 0 : 1; V p = new V(37, 1, 450); V a = Ask(w, k, at, p, born + tau / per); V lo = Ask(w, k, at, p, born), hi = Ask(w, k, at, p, born + T[1] / per); float f = j / 100f; if ((a - (lo + (hi - lo) * f)).magnitude > .06f) pick++; }
+        Ok(pick == 0, $"below times[1]: {pick} of 99 off the straight blend of slices 0 and 1");
+        jump = 0; float line = 0; for (int s = 20; s < 60; s++) for (int j = -40; j < 40; j++) { V p = new V(j * 2, -8, 0); jump = Math.Max(jump, (Ask(w, k, s - .0005f, p, 8) - Ask(w, k, s + .0005f, p, 8)).magnitude); } line = jump;
+        Ok(jump < .02, $"across stations {line:F4}");
+        var c = New(); Curve(c, 700, 1500, out _); jump = 0; for (int s = 20; s < 100; s++) for (int j = -40; j < 40; j++) { var st = St(c, 0, s); V p = st.P + st.R * (j * 2) - st.U * 8; jump = Math.Max(jump, (Ask(c, 1, s - .0005f, p, 14) - Ask(c, 1, s + .0005f, p, 14)).magnitude); }
+        Ok(jump < .05, $"across stations of a 60 degree banked turn {jump:F4}");
+    }
+    // level turn to the right, bank from the turn itself
+    static float Curve(FlareWake w, float radius, float len, out float t) { float v = Speed; t = 0; for (; t * v < len; t += 1 / FPS) { double a = t * v / radius; V f = new V((float)Math.Sin(a), 0, (float)Math.Cos(a)), r = new V((float)Math.Cos(a), 0, -(float)Math.Sin(a)); w.Fly(1, new V(radius, 0, 0) - r * radius, f * v, r * (v * v / radius) + ey * G, Mass, Span, Rho, t); w.Begin(); } return t; }
+
+    static void Orbits(float span, float mass, float speed)
+    {
+        Console.WriteLine($"PASSIVE POINTS, span {span}"); float t0 = 3;
+        var w = New(); Line(w, default, ez, ey, 900, span, speed, mass); byte k = 0; float at = 0; w.Find(new V(0, 0, 200), ref k, ref at); float gam = St(w, 0, 30).Swirl; t0 = St(w, 0, (int)at).Time; float unitT = span * span / gam, end = t0 + Math.Min(1.8f * unitT, 40), off = 5f / 75 * span;
+        foreach (float d in new[] { -off, off, .1f * off, -2 * off })
+        {
+            V p0 = new V(span / 2 + d, 0, 200); double turned = 0, first = double.NaN, pa = double.NaN; V p = p0; float h = 1 / 1920f; int nf = (int)((end - t0) / h); int stride = 32; var path = new V[nf / stride + 2]; float len = 0, vmax = 0; double upOut = 0; int nOut = 0;
+            for (int i = 0; i <= nf; i++)
+            {
+                float t = t0 + i * h; if (i % stride == 0) path[i / stride] = p; V a = Ask(w, k, at, p, t), b = Ask(w, k, at, p + a * (h / 2), t + h / 2); p += b * h; len += b.magnitude * h; vmax = Math.Max(vmax, b.magnitude);
+                double ang = Math.Atan2(b.y + gam * .2026 / span, b.x); if (!double.IsNaN(pa)) { double q = ang - pa; if (q > Math.PI) q -= 2 * Math.PI; if (q < -Math.PI) q += 2 * Math.PI; turned += q; if (double.IsNaN(first) && Math.Abs(turned) > 2 * Math.PI) first = i * h; } pa = ang;
+                if (p.x > .5f * span) { upOut += b.y; nOut++; }
+            }
+            Ok(turned > 1, $"start {d,5:F2} m from tip: turned {turned / 2 / Math.PI:F2} times counterclockwise from behind (up outside, in over the top) in {end - t0:F0} s, first turn {first:F1} s; {(nOut > 0 ? $"mean rise outboard of tip {upOut / nOut:F2}; " : "")}top speed {vmax:F1} m/s, path {len:F0} m");
+            foreach (var (fps, every, mid) in new[] { (60, 4, false), (30, 4, false), (60, 2, false), (60, 4, true), (30, 4, true), (60, 2, true) })
+            {
+                float worst = 0, worstR = 0, sum = 0; int cnt = 0;
+                for (int phase = 0; phase < 4; phase++)
+                { // as Carry
+                    V c = p0, air = default; float dt = 1f / fps; int skip = 1920 / fps; float e = 0;
+                    for (int i = 0; (i + 1) * skip <= nf; i++) { float t = t0 + (i + 1) * dt; if (i == 0 || (i + phase) % every == 0) air = Ask(w, k, at, c + air * (every * .5f * dt), mid ? t + (every * .5f - 1) * dt : t); c += air * dt; int j = (i + 1) * skip; if (j % stride == 0 && j / stride < path.Length) e = Math.Max(e, (c - path[j / stride]).magnitude); }
+                    worst = Math.Max(worst, e); sum += e; cnt++; worstR = Math.Max(worstR, Math.Abs((c - path[(nf / stride)]).magnitude));
+                }
+                string msg = $"   {fps} Hz asked every {every}{(mid ? ", time also at the middle (proposed)" : "")}: off by at most {worst:F2} m = {100 * worst / len:F1}% of the way, {100 * worst / span:F1}% of span; at the end {worstR:F2} m"; if (fps == 60 && every == (span < 25 ? 2 : 4) && !mid) Ok(worst < .055f * len, msg); else Console.WriteLine("       " + msg);
+            }
+        }
+    }
+
+    static void Attach()
+    {
+        Console.WriteLine("FIND and SWEPT");
+        var w = New(); byte k; float at; float t = 0; int late = 0, miss = 0, wrong = 0; var rnd = new Random(5);
+        w.Fly(1, default, ez * Speed, ey * G, Mass, Span, Rho, 0); w.Begin();
+        foreach (float z in new[] { -1f, -50f, -90f }) { k = 0; at = 0; w.Find(new V(10, 0, z), ref k, ref at); float want = (z + Span + 20) / (Span + 20); Ok(k == 1 && Math.Abs(at - want) < .001, $"{-z} m behind the first station: found at {at:F3} (theory {want:F3})"); }
+        k = 0; at = 0; w.Find(new V(10, 0, -96), ref k, ref at); Console.WriteLine($"       96 m behind it: {(k == 0 ? "not in the wake" : "in the wake")}");
+        w = New(); int N = 4000; var ps = new V[N]; var tk = new byte[N]; var ats = new float[N]; for (int i = 0; i < N; i++) ps[i] = new V((float)rnd.NextDouble() * 180 - 90, (float)rnd.NextDouble() * 100 - 50, (float)rnd.NextDouble() * 9000 + 50);
+        for (; t * Speed < 9200; t += 1 / FPS) { w.Fly(1, ez * (t * Speed), ez * Speed, ey * G, Mass, Span, Rho, t); w.Begin(); if (w.Sweeps > 0) for (int i = 0; i < N; i++) if (ps[i].z < t * Speed + 1) w.Swept(ps[i], ref tk[i], ref ats[i]); }
+        int tot = Total(w, 0); for (int i = 0; i < N; i++) { if (tk[i] == 0) { miss++; continue; } int s = (int)ats[i]; if (s < tot - FlareWake.Kept + 1) { late++; continue; } float z = St(w, 0, s).P.z + (St(w, 0, s + 1).P.z - St(w, 0, s).P.z) * (ats[i] - s); if (Math.Abs(z - ps[i].z) > .05) wrong++; }
+        Ok(tot > 900 && miss == 0 && wrong == 0, $"{tot} stations: Swept missed {miss}, wrong {wrong}, {late} older than the ring"); wrong = miss = 0; int seen = 0;
+        for (int i = 0; i < N; i++) { if (ps[i].z < St(w, 0, tot - 500).P.z || ps[i].z > St(w, 0, tot - 1).P.z) continue; seen++; k = 0; at = 0; w.Find(ps[i], ref k, ref at); if (k == 0) miss++; else if (Math.Abs(at - ats[i]) > .01) wrong++; } Ok(miss + wrong == 0, $"Find after {tot} stations: missed {miss}, wrong {wrong} of {seen}");
+        V late0 = Ask(w, 1, tot - 510.9f, new V(20, -10, 0), t), gone = Ask(w, 1, tot - FlareWake.Kept + 1.1f, new V(20, -10, 0), t); Console.WriteLine($"       air at the ring's oldest station {late0.magnitude:F2} m/s, one further {(float.IsNaN(gone.x) ? "none" : gone.magnitude.ToString("F2"))}");
+        w = New(); Curve(w, 700, 2000, out t); miss = wrong = 0;
+        for (int i = 0; i < 4000; i++) { double a = rnd.NextDouble() * 2 + .1; V o = new V((float)Math.Cos(a), 0, -(float)Math.Sin(a)), U = (o * (Speed * Speed / 700) + ey * G).normalized, R = V.Cross(U, new V((float)Math.Sin(a), 0, (float)Math.Cos(a))); V p = new V(700, 0, 0) - o * 700 + R * ((float)rnd.NextDouble() * 150 - 75) + U * ((float)rnd.NextDouble() * 80 - 60); k = 0; at = 0; w.Find(p, ref k, ref at); if (k == 0) { miss++; continue; } V sp = St(w, 0, (int)at).P + (St(w, 0, (int)at + 1).P - St(w, 0, (int)at).P) * (at - (int)at); V c = new V(700, 0, 0) - sp; double b = Math.Atan2(c.z * -1, c.x); if (Math.Abs(b - a) * 700 > 1) wrong++; }
+        Ok(miss + wrong == 0, $"turn of 700 m: Find missed {miss}, wrong {wrong} of 4000");
+        // a second pass
+        w = New(); Line(w, default, ez, ey, 900); k = 0; at = 0; V q = new V(15, -5, 450); w.Find(q, ref k, ref at); float oldAt = at; t = 6; bool changed = false; float when = 0;
+        w.Fly(2, new V(0, 0, 900), -ez * Speed, ey * G, Mass, Span, Rho, t); w.Begin();
+        for (; t < 12; t += 1 / FPS) { w.Fly(2, new V(0, 0, 900 - (t - 6) * Speed), -ez * Speed, ey * G, Mass, Span, Rho, t); w.Begin(); if (w.Swept(q, ref k, ref at) && !changed) { changed = true; when = t; } }
+        Ok(changed && k == 2 && Math.Abs(when - 9) < .15, $"another plane head-on: took the point over at {when:F2} s (passes at 9.00)");
+        k = 0; at = 0; w.Find(q, ref k, ref at); Ok(k == 2, $"Find of a new point there gives plane {k} (newest is 2)");
+        // same plane: half circle back over its own smoke
+        w = New(); t = 0; byte k3 = 0; float a3 = 0; q = new V(8, -4, 300); V pos = default; double head = 0; for (; t < 30; t += 1 / FPS) { if (t > 6 && head < Math.PI * 2 && t < 6 + 2 * Math.PI * 500 / Speed) head += Speed / FPS / 500; V f = new V((float)Math.Sin(head), 0, (float)Math.Cos(head)); pos += f * (Speed / FPS); if (t > 6 + 2 * Math.PI * 500 / Speed) { if (pos.z > 600) pos.z = 0; } }
+        t = 0; pos = default; head = 0; int hits = 0; float a1 = 0, a2 = 0; for (; t < 40; t += 1 / FPS) { float s = t * Speed; double c = s < 900 ? 0 : Math.Min((s - 900) / 500, 2 * Math.PI); V f = new V((float)Math.Sin(c), 0, (float)Math.Cos(c)); pos += f * (Speed / FPS); if (s > 900 + 1000 * Math.PI) f = ez; w.Fly(1, pos, f * Speed, ey * G, Mass, Span, Rho, t); w.Begin(); q = new V(8, -4, 930); float was = a3; if (w.Swept(q, ref k3, ref a3) && Math.Abs(a3 - was) > 3) { hits++; if (hits == 1) a1 = a3; else a2 = a3; } }
+        Ok(hits == 2 && a2 > a1 + 300, $"same plane after a full circle: point goes from station {a1:F1} to {a2:F1}");
+    }
+
+    static void Reuse()
+    {
+        Console.WriteLine("STALE POINTS after a wake is started anew on the same track");
+        foreach (bool other in new[] { false, true })
+        {
+            var w = New(); float t = Line(w, default, ez, ey, 1500); byte k = 0; float at = 0; V p = new V(20, -8, 700); w.Find(p, ref k, ref at); V before = Ask(w, k, at, p, t);
+            if (other) for (int i = 2; i <= 8; i++) Line(w, new V(i * 5000, 0, 0), ez, ey, 50, key: i, t0: t);
+            float t1 = t + (other ? 25 : 1.5f); V o = other ? new V(0, 40, 9000) : new V(0, 0, t1 * Speed); V alone; { var r = New(); Line(r, default, ez, ey, 1500); alone = Ask(r, k, at, p, t1 + 8); }
+            Line(w, o, ez, ey, 1200, key: other ? 9 : 1, t0: t1); V after = Ask(w, k, at, p, t1 + 8); float age = St(w, k - 1, (int)at).Time;
+            Ok(float.IsNaN(after.x) || (after - alone).magnitude < .2f, $"{(other ? "another plane takes the track" : "same plane, unseen for 1.5 s")}: point at station {at:F1} (z=700) now reads a station at z={St(w, k - 1, (int)at).P.z:F0}, born {age:F1} s; air {after} instead of {alone}");
+        }
+    }
+
+    static void Kinds()
+    {
+        Console.WriteLine($"HOW LONG a wake is kept ({FlareWake.Kept} stations), and fade-out left when it goes");
+        foreach (var (n, span, m, v) in new[] { ("fighter 13 m, 250 m/s", 13f, 15000f, 250f), ("fighter 13 m, 340 m/s", 13f, 15000f, 340f), ("Mercator 75 m, 150 m/s", 75f, Mass, 150f) })
+        {
+            var w = New(); float t = Line(w, default, ez, ey, 12000, span, v, m); int tot = Total(w, 0); var s = St(w, 0, tot - FlareWake.Kept + 1); float best = 0; for (int j = 0; j < 60; j++) for (int l = 0; l < 60; l++) { V a = Ask(w, 1, tot - FlareWake.Kept + 1.01f, s.P + s.R * (j * span / 60) - s.U * (l * span / 45), t); if (!float.IsNaN(a.x)) best = Math.Max(best, a.magnitude); }
+            float life = 7.24f * span * span / s.Swirl; Ok(best < .3 || t - s.Time > 60, $"{n}: stations every {St(w, 0, tot - 1).P.z - St(w, 0, tot - 2).P.z:F1} m, forgotten after {t - s.Time:F1} s (smoke lives up to 60, wake {life:F0} s), air there still up to {best:F2} m/s");
+        }
+    }
+
+    static void Rotor()
+    {
+        Console.WriteLine("ROTORS"); const float R = 8, T = 9000 * 9.81f, rho = 1.15f; float vi = MathF.Sqrt(T / (2 * rho * MathF.PI * R * R));
+        Ok(Math.Abs(FlareRotor.Wash(T, R, 0, rho) - 2 * vi) < .05f, $"hover, 9 t, 16 m: {FlareRotor.Wash(T, R, 0, rho):F1} m/s far below, momentum theory {2 * vi:F1}");
+        float w40 = FlareRotor.Wash(T, R, 40, rho); Ok(Math.Abs(w40 - T / (rho * MathF.PI * R * R * 40)) < 1f, $"at 40 m/s: {w40:F1}, wing theory {T / (rho * MathF.PI * R * R * 40):F1}"); Ok(FlareRotor.Wash(-5, R, 0, rho) == 0, "no thrust, no wash");
+        foreach (var (name, v, high, wantAny) in new[] { ("hover high up", 0f, 900f, true), ("hover 20 m up", 0f, 20f, true), ("hover on the ground", 0f, 2f, true), ("20 m/s", 20f, 60f, true), ("60 m/s: the wing's wake has it", 60f, 60f, false) })
+        {
+            var f = new FlareRotor(); f.Turn(new V(0, high, 0), ey, R, T, ez * v, rho, 0, 1); Ok(f.Any == wantAny, $"{name}: {(f.Any ? "blows" : "none")}"); if (!f.Any) continue;
+            float most = 0, jump = 0, into = 0; bool bad = false; var rnd = new Random(2);
+            for (int i = 0; i < 60000; i++)
+            {
+                V p = new V((float)rnd.NextDouble() * 200 - 100, MathF.Max(high - 130, 0) + (float)rnd.NextDouble() * MathF.Min(high + 40, 170), (float)rnd.NextDouble() * 240 - 160), e = new V((float)rnd.NextDouble() - .5f, (float)rnd.NextDouble() - .5f, (float)rnd.NextDouble() - .5f).normalized * .1f;
+                f.Air(p, 3, out V a); f.Air(p + e, 3, out V b); float m = a.magnitude; if (!(m < 1e4f)) bad = true; most = MathF.Max(most, m); jump = MathF.Max(jump, (a - b).magnitude);
+                if (p.y < .4f) into = MathF.Max(into, -a.y);
+            }
+            Ok(!bad && most < 60, $"{name}: air up to {most:F0} m/s"); Ok(jump < 4, $"{name}: 10 cm further on it differs by {jump:F1} m/s at most"); Ok(into < 8, $"{name}: at the ground {into:F1} m/s into it");
+            if (v == 0 && high > 100) { f.Air(new V(0, high - 3 * R, 0), 3, out V c); Ok(-c.y > 1.2f * vi && -c.y < 2.6f * vi, $"3 radii below: {-c.y:F1} m/s down"); f.Air(new V(3 * R, high - 3 * R, 0), 3, out V o); Ok(MathF.Abs(o.y) < 2, $"beside the column: {o.y:F1}"); f.Air(new V(0, high + R, 0), 3, out V u); Ok(u.y < -1, $"one radius above, drawn in: {-u.y:F1}"); }
+        }
+        var g = new FlareRotor(); g.Turn(new V(0, 20, 0), ey, R, T, default, rho, 0, 1); g.Turn(new V(0, 20, 30), ey, R, T, default, rho, 0, 1); var q = new Random(1); V sum = default; var sw = Stopwatch.StartNew(); for (int i = 0; i < 400000; i++) { g.Air(new V((float)q.NextDouble() * 60 - 30, (float)q.NextDouble() * 20, (float)q.NextDouble() * 60 - 15), 1, out V a); sum += a; }
+        Console.WriteLine($"       Air under two rotors {sw.Elapsed.TotalMilliseconds * 1e6 / 400000:F0} ns a call ({sum.x:F0})");
+    }
+
+    static void Cost()
+    {
+        Console.WriteLine("COST"); var w = New(); float t = Line(w, default, ez, ey, 3000); var rnd = new Random(1); const int N = 6000; var p = new V[N]; var k = new byte[N]; var at = new float[N]; var air = new V[N];
+        for (int i = 0; i < N; i++) { p[i] = new V((float)rnd.NextDouble() * 150 - 75, (float)rnd.NextDouble() * 60 - 45, (float)rnd.NextDouble() * 2900); w.Find(p[i], ref k[i], ref at[i]); }
+        V sum = default; for (int r = 0; r < 60; r++) for (int i = 0; i < N; i++) { w.Air(k[i], at[i], p[i], t, out V v); sum += v; }
+        System.Threading.Thread.Sleep(300); var sw = Stopwatch.StartNew(); for (int r = 0; r < 300; r++) for (int i = 0; i < N; i++) { w.Air(k[i], at[i], p[i], t + r * .01f, out V v); sum += v; } Console.WriteLine($"       Air {sw.Elapsed.TotalMilliseconds * 1e6 / 300 / N:F0} ns a call");
+        double[] ms = new double[2]; int[] nfr = new int[2]; double worst = 0;
+        for (int fr = 0; fr < 900; fr++) { t += 1 / FPS; float z = 3000 + fr * Speed / FPS; w.Fly(1, ez * z, ez * Speed, ey * G, Mass, Span, Rho, t); sw.Restart(); w.Begin(); int sweeps = w.Sweeps;
+            for (int i = 0; i < N; i++) { bool now = ((i + fr) & 3) == 0; if (sweeps > 0 && w.Swept(p[i], ref k[i], ref at[i])) now = true; if (k[i] == 0) continue; if (now && !w.Air(k[i], at[i], p[i] + air[i] * (2 / FPS), t, out air[i])) k[i] = 0; p[i] += air[i] * (1 / FPS); }
+            double e = sw.Elapsed.TotalMilliseconds; if (fr < 100) continue; int c = sweeps > 0 ? 1 : 0; ms[c] += e; nfr[c]++; worst = Math.Max(worst, e); }
+        Console.WriteLine($"       6000 points, a quarter asking: {ms[0] / nfr[0]:F3} ms a frame, {ms[1] / nfr[1]:F3} ms with a new station to test, worst {worst:F2} ms");
+        sw.Restart(); byte kk = 0; float aa = 0; for (int i = 0; i < 20000; i++) { kk = 0; w.Find(new V(500, 0, 10), ref kk, ref aa); } Console.WriteLine($"       Find with no hit, 1 plane: {sw.Elapsed.TotalMilliseconds * 1e6 / 20000:F0} ns ({sum.x:F0})");
+    }
+}

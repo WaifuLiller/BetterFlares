@@ -1,0 +1,106 @@
+using System; using System.IO; using System.Linq; using System.Collections.Generic; using System.Diagnostics; using UnityEngine; using UnityEditor; using UnityEngine.Rendering; using UnityEngine.Rendering.Universal; using Debug=UnityEngine.Debug;
+namespace BetterFlares { public static class FlareTest {
+ class Day { public Vector3 S; public Color Sun,Zen,Hor,Sky,Gnd; public float Haze,Cloud,Exp; }
+ static Color C(float r,float g,float b)=>new Color(r,g,b);
+ static readonly Dictionary<string,Day> Days=new Dictionary<string,Day>{
+  {"day",new Day{S=new Vector3(.55f,.6f,-.5f),Sun=C(1.75f,1.62f,1.42f),Zen=C(.09f,.2f,.46f),Hor=C(.52f,.66f,.82f),Sky=C(.36f,.44f,.56f),Gnd=C(.17f,.17f,.13f),Haze=.00004f,Cloud=.7f,Exp=.5f}},
+  {"over",new Day{S=new Vector3(.3f,.9f,.2f),Sun=C(.12f,.12f,.12f),Zen=C(.55f,.6f,.66f),Hor=C(.72f,.76f,.8f),Sky=C(.6f,.65f,.7f),Gnd=C(.1f,.1f,.08f),Haze=.0001f,Cloud=.25f,Exp=.3f}},
+  {"dusk",new Day{S=new Vector3(.9f,.1f,.42f),Sun=C(1.0f,.42f,.15f),Zen=C(.06f,.09f,.2f),Hor=C(.55f,.3f,.17f),Sky=C(.15f,.14f,.18f),Gnd=C(.05f,.04f,.035f),Haze=.00007f,Cloud=.8f,Exp=.3f}},
+  {"night",new Day{S=new Vector3(.4f,.5f,.6f),Sun=C(.004f,.005f,.008f),Zen=C(.0008f,.0012f,.003f),Hor=C(.003f,.004f,.007f),Sky=C(.002f,.0025f,.004f),Gnd=C(.0008f,.0009f,.001f),Haze=.00005f,Cloud=.5f,Exp=.5f}}};
+ class Fl { public Vector3 p,v; public float t,burn; public int id; }
+ const string Out="E:/FlareCache/ribbon/shots/"; static Material sky,ground,hull; static Transform jet; static UniversalRenderPipelineAsset pa; static Camera idle; static ColorAdjustments adj; static string only;
+ static Shader[] bundle; static byte[] raw, air; static int vq; static readonly int vn=int.Parse(Environment.GetEnvironmentVariable("VN")??"150"); static Vector3 HH, Wind=new Vector3(3,0,2);
+ public static void Run() { try { Go(); } catch(Exception e) { Debug.Log("RIBBON Exception "+e); } }
+ static void Go() {
+  PlayerSettings.colorSpace=ColorSpace.Linear; only=Environment.GetEnvironmentVariable("SHOTS")??"";
+  var rd=ScriptableObject.CreateInstance<UniversalRendererData>(); AssetDatabase.CreateAsset(rd,"Assets/r.asset"); rd.copyDepthMode=CopyDepthMode.AfterOpaques; rd.postProcessData=AssetDatabase.LoadAssetAtPath<PostProcessData>("Packages/com.unity.render-pipelines.universal/Runtime/Data/PostProcessData.asset"); ResourceReloader.ReloadAllNullIn(rd,UniversalRenderPipelineAsset.packagePath);
+  pa=UniversalRenderPipelineAsset.Create(rd); pa.supportsCameraDepthTexture=true; pa.supportsHDR=true; AssetDatabase.CreateAsset(pa,"Assets/p.asset"); GraphicsSettings.defaultRenderPipeline=pa; QualitySettings.renderPipeline=pa;
+  foreach(var n in new[]{"RibbonSmoke","RibbonGlow"}) { var s=AssetDatabase.LoadAssetAtPath<Shader>("Assets/Look/"+n+".shader"); foreach(var m in ShaderUtil.GetShaderMessages(s)) Debug.Log($"RIBBON shader {n} {m.severity} {m.message} line {m.line}"); }
+  sky=new Material(Shader.Find("Test/Sky")); RenderSettings.skybox=sky; ground=new Material(Shader.Find("Test/Ground")); hull=new Material(ground); hull.SetFloat("_Kind",1);
+  GameObject P(PrimitiveType t,Vector3 p,Vector3 s,Material m,Transform par){var g=GameObject.CreatePrimitive(t); g.transform.SetParent(par,false); g.transform.localPosition=p; g.transform.localScale=s; g.GetComponent<Renderer>().sharedMaterial=m; return g;}
+  P(PrimitiveType.Plane,Vector3.zero,Vector3.one*8000,ground,null); jet=new GameObject("jet").transform; var fus=P(PrimitiveType.Capsule,Vector3.zero,new Vector3(1.9f,8,1.9f),hull,jet); fus.transform.localRotation=Quaternion.Euler(90,0,0);
+  P(PrimitiveType.Cube,new Vector3(0,0,-1),new Vector3(11,.18f,3.4f),hull,jet); P(PrimitiveType.Cube,new Vector3(0,0,-6.6f),new Vector3(5.6f,.14f,1.8f),hull,jet); P(PrimitiveType.Cube,new Vector3(1.2f,1.6f,-6),new Vector3(.14f,2.6f,2.2f),hull,jet); P(PrimitiveType.Cube,new Vector3(-1.2f,1.6f,-6),new Vector3(.14f,2.6f,2.2f),hull,jet); P(PrimitiveType.Cube,new Vector3(0,-.6f,-1.5f),new Vector3(2.6f,1.2f,9),hull,jet);
+  var vol=new GameObject("v").AddComponent<Volume>(); vol.isGlobal=true; vol.profile=ScriptableObject.CreateInstance<VolumeProfile>(); var bl=vol.profile.Add<Bloom>(true); bl.intensity.Override(.5f); bl.threshold.Override(1f); bl.scatter.Override(.65f); var tm=vol.profile.Add<Tonemapping>(true); tm.mode.Override(TonemappingMode.ACES); adj=vol.profile.Add<ColorAdjustments>(true);
+  idle=Cam(); idle.enabled=false; Directory.CreateDirectory(Out);
+  Vector3 J=new Vector3(0,900,0);
+  // name, light, launch pattern, seconds, camera from (relative to the plane now), look at (relative), fov
+  Shot("side60_day","day",2,3f,p=>(HH+new Vector3(60,8,-22),HH+new Vector3(0,8,-22)),45);
+  Shot("side60_over","over",2,3f,p=>(HH+new Vector3(60,-20,-22),HH+new Vector3(0,10,-22)),45);
+  Shot("side60_dusk","dusk",2,3f,p=>(HH+new Vector3(60,8,-22),HH+new Vector3(0,8,-22)),45);
+  Shot("side60_night","night",2,3f,p=>(HH+new Vector3(60,8,-22),HH+new Vector3(0,8,-22)),45);
+  Shot("head_day","day",2,2.2f,p=>(Vector3.zero,Vector3.zero),40,near:5);
+  Shot("head_dusk","dusk",2,2.2f,p=>(Vector3.zero,Vector3.zero),40,near:9);
+  Shot("mid_day","day",2,5f,p=>(HH+new Vector3(16,24,-40),HH+new Vector3(0,33,-34)),50);
+  Shot("one_day","day",1,5f,p=>(HH+new Vector3(16,24,-40),HH+new Vector3(0,33,-34)),50);
+  Shot("one_side_day","day",1,5f,p=>(HH+new Vector3(45,20,-40),HH+new Vector3(0,33,-34)),50);
+  Shot("slow_day","day",2,4.6f,p=>(Vector3.zero,Vector3.zero),40,near:4);
+  Shot("slow_night","night",2,4.6f,p=>(Vector3.zero,Vector3.zero),40,near:8);
+  Shot("release_day","day",2,.07f,p=>(Vector3.zero,Vector3.zero),45,near:7);
+  Shot("ground_day","day",1,7.5f,p=>(HH+new Vector3(30,7,-14),HH+new Vector3(0,5,-8)),50,v:60);
+  Shot("fast_day","day",2,.2f,p=>(p+new Vector3(17,3,-22),p+new Vector3(0,-3,-14)),55);
+  Shot("side400_day","day",2,5f,p=>(HH+new Vector3(400,30,60),HH+new Vector3(0,20,60)),45);
+  Shot("side1500_day","day",2,5.8f,p=>(HH+new Vector3(1500,150,400),HH+new Vector3(0,20,400)),45);
+  Shot("back_day","day",2,2.6f,p=>(p+new Vector3(0,3.2f,-12),p+new Vector3(0,-6,-60)),45);
+  Shot("back_dusk","dusk",2,2.6f,p=>(p+new Vector3(0,3.2f,-12),p+new Vector3(0,-6,-60)),45);
+  Shot("behind_day","day",2,3f,p=>(HH+new Vector3(-1.3f,17,-95),HH+new Vector3(0,17,60)),50);
+  Shot("front_day","day",2,3f,p=>(HH+new Vector3(3,-2,25),HH+new Vector3(-1,3,0)),50);
+  if (only.Contains("wisp")) { Shot("wisp_day","day",2,5.2f,p=>(HH+new Vector3(150,-30,170),HH+new Vector3(0,22,190)),50); Shot("wispnight","night",2,5.2f,p=>(HH+new Vector3(150,-30,170),HH+new Vector3(0,22,190)),50); Shot("wispnear_day","day",2,4.6f,p=>(HH+new Vector3(45,0,200),HH+new Vector3(0,24,205)),60); Shot("wispold_day","day",2,14f,p=>(new Vector3(130,860,330),new Vector3(0,900,420)),55); }
+  if (only.Contains("time")) Shot("heli_time","day",60,6f,p=>(p+new Vector3(30,-25,-25),p+new Vector3(0,-32,0)),60,v:0,time:true);
+  if (only.Contains("hgclose")) foreach(float tt in new[]{3f,4f,5f,6f,7f,8f}) Shot("heliground_hgclose"+(int)tt,"day",8,tt,p=>(new Vector3(p.x+(tt%2<1?-34:34),p.y+8,p.z-38),new Vector3(p.x+(tt%2<1?-12:12),0,p.z)),50,v:0);
+  if (only.Contains("flick")) { Shot("heliground_flick","day",8,6f,p=>(new Vector3(85,24,-60)+p-new Vector3(p.x,22,p.z)+Vector3.up*-22*0,p+new Vector3(0,-14,0)),50,v:0,seq:24);
+   Shot("wispflick","day",2,3f,p=>(new Vector3(35,880,60),new Vector3(0,888,110)),60,seq:24); Shot("salvoflick","day",120,4.5f,p=>(new Vector3(70,900,250),new Vector3(0,870,360)),55,v:180,seq:24); }
+  if (only.Contains("heli")) { foreach(float tt in new[]{.6f,1.5f,3f,5f}) Shot("heli_t"+(int)(tt*10),"day",12,tt,p=>(p+new Vector3(95,-25,-60),p+new Vector3(0,-32,0)),50,v:0);
+   foreach(float tt in new[]{1.5f,4f,7f}) Shot("heliground_t"+(int)(tt*10),"day",8,tt,p=>(p+new Vector3(85,2,-60),p+new Vector3(0,-14,0)),50,v:0);
+   Shot("heli_v20","day",12,4f,p=>(p+new Vector3(110,-10,-60),p+new Vector3(0,-25,-45)),55,v:20); Shot("heli_v65","day",12,4f,p=>(p+new Vector3(120,20,-110),p+new Vector3(0,-15,-130)),60,v:65); Shot("heli_night","night",12,3f,p=>(p+new Vector3(95,-25,-60),p+new Vector3(0,-32,0)),50,v:0); }
+  if (only.Contains("pop")) { Shot("popnear","day",2,.035f,p=>(p+new Vector3(9,-9,-9),p+new Vector3(0,-3,-10)),50,seq:6,gap:3);
+   Shot("popclose","day",2,.15f,p=>(p+new Vector3(5,-5,-24),p+new Vector3(0,-3,-20)),45); Shot("popfar","day",2,.12f,p=>(p+new Vector3(50,-60,-15),p+new Vector3(0,-2,-6)),20); Shot("popnight","night",2,.12f,p=>(p+new Vector3(14,-9,-18),p+new Vector3(0,-3,-10)),50); }
+  if (only.Contains("ripple")) foreach(var l in new[]{"dusk","night"}) Shot("ripple_"+l,l,110,4f,p=>(p+new Vector3(330,-60,-260),p+new Vector3(0,-45,-330)),62,v:190);
+  if (only.Contains("merc")) { Shot("mercfront_over","over",216,4.2f,p=>(p+new Vector3(0,14,420),p+new Vector3(0,-14,-60)),21,v:120);
+   Shot("mercback_day","day",216,6f,p=>(p+new Vector3(40,15,-560),p+new Vector3(0,-20,-250)),50,v:120);
+   Shot("mercfront_night","night",216,4.2f,p=>(p+new Vector3(0,14,420),p+new Vector3(0,-14,-60)),21,v:120);
+   Shot("mercday","day",216,4.2f,p=>(p+new Vector3(0,14,420),p+new Vector3(0,-14,-60)),21,v:120);
+   Shot("merccurl_day","day",216,5.5f,p=>(p+new Vector3(30,12,-160),p+new Vector3(24,-2,-330)),45,v:120);
+   Shot("mercvid","over",216,1f,p=>(p+new Vector3(0,14,420),p+new Vector3(0,-14,-60)),21,v:120,seq:vn,gap:300/vn); }
+  foreach(var l in new[]{"day","dusk","night"}) Shot("angel_"+l,l,200,5.5f,p=>(p+new Vector3(150,-110,60),p+new Vector3(0,-35,-230)),55,v:150);
+  Shot("angel_behind_day","day",200,6f,p=>(p+new Vector3(0,-10,-760),p+new Vector3(0,-30,-300)),50,v:150);
+  Shot("wings_day","day",200,5f,p=>(p+new Vector3(110,-50,140),p+new Vector3(0,-25,-110)),55,v:90);
+  Shot("wings_side_day","day",200,7f,p=>(p+new Vector3(330,20,-250),p+new Vector3(0,-30,-250)),50,v:90);
+  Shot("wings_dusk","dusk",200,5f,p=>(p+new Vector3(110,-50,140),p+new Vector3(0,-25,-110)),55,v:90);
+  Shot("wings_night","night",200,5f,p=>(p+new Vector3(110,-50,140),p+new Vector3(0,-25,-110)),55,v:90);
+  Shot("wings_old_day","day",200,17f,p=>(p+new Vector3(350,40,-1200),p+new Vector3(0,-50,-1300)),50,v:90);
+  if (only.Contains("seq")) Shot("seq","day",2,3f,p=>(HH+new Vector3(25,6,-8),HH+new Vector3(0,4,-8)),45,seq:24);
+  if (only.Contains("vida")) Shot("vida","day",2,.05f,p=>(new Vector3(34,897,50+vq*1.1f),new Vector3(0,888-vq*.10f,30+vq*1.35f)),50,seq:vn,gap:300/vn);
+  if (only.Contains("vidb")) Shot("angelvid","dusk",200,1.5f,p=>(p+new Vector3(150-vq*75f/vn,-70,-60-vq*180f/vn),p+new Vector3(0,-35,-150-vq*180f/vn)),55,v:150,seq:vn,gap:300/vn);
+  if (only.Contains("tseq")) Shot("tseq","day",2,1f,p=>(new Vector3(60,890,140),new Vector3(0,885,140)),45,seq:12,gap:40);
+  if (only.Contains("time")) foreach(int n in new[]{2,200,400,800,1500}) { string pick=Environment.GetEnvironmentVariable("PICK"); if(pick!=null&&pick!=n.ToString()) continue; Shot("t"+n+"_pops","day",n,3f,p=>(p+new Vector3(12,3,-45),p+new Vector3(0,-3,-10)),60,v:150,time:true); Shot("t"+n+"_cloud","day",n,8.5f,p=>(p+new Vector3(0,-10,-1130),p+new Vector3(0,-30,-600)),50,v:150,time:true); Shot("t"+n+"_side400","day",n,7f,p=>(HH+new Vector3(400,30,100),HH+new Vector3(0,20,100)),50,v:150,time:true); Shot("t"+n+"_inside","day",n,7f,p=>(HH+new Vector3(3,14,-25),HH+new Vector3(0,22,150)),60,v:150,time:true); Shot("t"+n+"_back","day",n,5f,p=>(p+new Vector3(0,3.2f,-12),p+new Vector3(0,-9,-60)),60,v:150,time:true); }
+ }
+ static byte[] Gz(string f){using var z=new System.IO.Compression.GZipStream(File.OpenRead(f),System.IO.Compression.CompressionMode.Decompress); using var m=new MemoryStream(); z.CopyTo(m); return m.ToArray();}
+ static Camera Cam(){var c=new GameObject("c").AddComponent<Camera>(); c.nearClipPlane=.3f; c.farClipPlane=60000; c.allowHDR=true; c.clearFlags=CameraClearFlags.Skybox; var a=c.GetUniversalAdditionalCameraData(); a.renderPostProcessing=true; a.requiresDepthTexture=true; return c;}
+ static readonly Vector3[] ME={new Vector3(-20,0,0),new Vector3(-11,0,0),new Vector3(11,0,0),new Vector3(20,0,0)}, FE={new Vector3(-1.2f,-.6f,0),new Vector3(1.2f,-.6f,0)}; static readonly float[] MT={70000,70000,70000,70000}, FT={95000,95000};
+ static Transform disc;
+ static void Shot(string name,string light,int n,float T,Func<Vector3,(Vector3,Vector3)> view,float fov,float v=200,float near=0,int seq=0,int gap=1,bool time=false) {
+  bool asked = only=="" || only.Split(',').Any(o=>name.StartsWith(o)||o=="hgclose"&&name.Contains(o)) || time; if(!asked) return; if(time&&Environment.GetEnvironmentVariable("VIEW")!=null&&!name.EndsWith(Environment.GetEnvironmentVariable("VIEW"))) return;
+  var d=Days[light]; var S=d.S.normalized; sky.SetVector("_Zen",(Vector4)d.Zen); sky.SetVector("_Hor",(Vector4)d.Hor); sky.SetVector("_Gnd",(Vector4)d.Hor); sky.SetVector("_SunC",(Vector4)d.Sun); sky.SetVector("_SunD",S); sky.SetFloat("_Cloud",d.Cloud);
+  foreach(var m in new[]{ground,hull}){m.SetVector("_Sun",(Vector4)d.Sun); m.SetVector("_SunD",S); m.SetVector("_Amb",(Vector4)d.Sky); m.SetVector("_HazeC",(Vector4)d.Hor); m.SetFloat("_HazeD",d.Haze);} adj.postExposure.Override(d.Exp);
+  var fl=new FlareLight{ToSun=S,Sun=d.Sun,Sky=d.Sky,Ground=d.Gnd,Haze=d.Hor,HazeDensity=d.Haze};
+  if(bundle==null&&Environment.GetEnvironmentVariable("BUNDLE")!=null&&File.Exists("E:/FlareCache/ribbon/deliver/flares.bundle")) bundle=AssetBundle.LoadFromFile("E:/FlareCache/ribbon/deliver/flares.bundle").LoadAllAssets<Shader>(); var shs=(bundle??new[]{"RibbonSmoke","RibbonGlow"}.Select(q=>AssetDatabase.LoadAssetAtPath<Shader>("Assets/Look/"+q+".shader"))).ToDictionary(q=>q.name); if(air==null){using var f0=new System.IO.Compression.GZipStream(File.OpenRead("E:/FlareCache/wake/wake.gz"),System.IO.Compression.CompressionMode.Decompress); using var m0=new MemoryStream(); f0.CopyTo(m0); air=m0.ToArray();} bool merc=name.StartsWith("merc"); jet.localScale=merc?new Vector3(6.8f,3.2f,3.2f):Vector3.one; float wk=float.Parse(Environment.GetEnvironmentVariable("WAKE")??"1",System.Globalization.CultureInfo.InvariantCulture); if(raw==null){using var f=new System.IO.Compression.GZipStream(File.OpenRead("E:/FlareCache/ribbon/data/ribbon.gz"),System.IO.Compression.CompressionMode.Decompress); using var m=new MemoryStream(); f.CopyTo(m); raw=m.ToArray();} var sw0=Stopwatch.StartNew(); var look=new RibbonLook(shs,new Dictionary<string,byte[]>{{"ribbon",raw},{"wake",air},{"pop",Gz("E:/FlareCache/pop/pop.gz")}}); long made=sw0.ElapsedMilliseconds;
+  var rnd=new System.Random(4); float R(float a,float b)=>a+(b-a)*(float)rnd.NextDouble(); var fs=new List<Fl>(); int shot=0; float dt=1/60f; bool angel=name.StartsWith("angel")||(time&&n>2); bool heli=name.StartsWith("heli"); bool low=name.StartsWith("ground")||name.StartsWith("heliground"); if(disc==null){disc=GameObject.CreatePrimitive(PrimitiveType.Cylinder).transform; disc.GetComponent<Renderer>().sharedMaterial=hull; disc.localScale=new Vector3(16,.04f,.5f);} disc.gameObject.SetActive(heli); Vector3 OFF=low?new Vector3(61234.5f,0,-48321.7f):Vector3.zero; Vector3 jp=new Vector3(0,low?(heli?22:35):900,0)+OFF, jv=new Vector3(0,0,v); float next=0; float now=0; int F=Mathf.RoundToInt(T/dt); double cpu=0; int cpun=0; var sw=new Stopwatch();
+  void Step(Camera c) { now+=dt; jp+=jv*dt; if(heli) look.Rotor(jp+Vector3.up*2.5f,Quaternion.Euler(v*.25f,0,0)*Vector3.up,8,9000*9.81f,jv-Wind,1.15f,low?0:-1e4f,wk);
+   if(n<=2){ if(shot<(n==1?1:time?2:near>0?2:T>2?8:2) && now>=next){ next+=time?9:near>0?9:.6f; for(int s=-1;s<=(n==1?-1:1);s+=2){ var a=new Fl{p=jp+new Vector3(s*1.2f,-1,-4),v=jv+new Vector3(s*8+R(-2,2),-27+R(-3,3),R(-3,3)),burn=low?12:6}; a.id=look.Begin(a.p,a.v,a.burn,R(0,1)); look.Launch(a.id,jv,a.v-jv,name.StartsWith("pop")?.8f:n>2&&R(0,1)<(Environment.GetEnvironmentVariable("NOPOP")!=null?0f:time?.5f:.15f)?R(.35f,1):0); fs.Add(a); shot++; } } }
+   else if(merc) while(shot<n && now>=shot*.1f/6) { int k=shot%3; float up=(4+R(-20,20))*Mathf.Deg2Rad, bk=(5+R(-5,5))*Mathf.Deg2Rad, sd=k==0?-1:1, sp=R(.7f,1.15f)*(k<2?70:60); Vector3 dir=k<2?new Vector3(sd*Mathf.Cos(up)*Mathf.Cos(bk),Mathf.Sin(up),-Mathf.Cos(up)*Mathf.Sin(bk)):new Vector3(Mathf.Tan(R(-7,7)*Mathf.Deg2Rad),-1,Mathf.Tan(R(-5,5)*Mathf.Deg2Rad)).normalized;
+     var a=new Fl{p=jp+new Vector3(k<2?sd*3f:0,-4,-8),v=jv+dir*sp,burn=8}; a.id=look.Begin(a.p,a.v,a.burn,R(0,1)); look.Launch(a.id,jv,a.v-jv,name.StartsWith("pop")?.8f:n>2&&R(0,1)<(Environment.GetEnvironmentVariable("NOPOP")!=null?0f:time?.5f:.15f)?R(.35f,1):0); fs.Add(a); shot++; }
+   else while(shot<n && now>=shot*(n>400?8f/n:angel?.02f:4f/n)){ int k=shot%3; float up=(4+R(-20,20))*Mathf.Deg2Rad, sp=R(.7f,1.15f)*(k<2?45:35); float sd=k==0?-1:1; if(angel) up=(-22+R(-16,16))*Mathf.Deg2Rad; Vector3 dir=k<2?new Vector3(sd*Mathf.Cos(up),Mathf.Sin(up),-.09f):new Vector3(Mathf.Tan(R(-7,7)*Mathf.Deg2Rad),-1,R(-.09f,.09f)); var a=new Fl{p=jp+new Vector3(k<2?sd*1.5f:0,-1,-2),v=jv+dir*sp,burn=time?12:6.5f+R(-.5f,.5f)}; a.id=look.Begin(a.p,a.v,a.burn,R(0,1)); look.Launch(a.id,jv,a.v-jv,name.StartsWith("pop")?.8f:n>2&&R(0,1)<(Environment.GetEnvironmentVariable("NOPOP")!=null?0f:time?.5f:.15f)?R(.35f,1):0); fs.Add(a); shot++; }
+   for(int i=fs.Count-1;i>=0;i--){var a=fs[i]; a.p+=a.v*dt; if(low&&a.p.y<.15f){a.p.y=.15f;a.v=Vector3.zero;a.t+=dt;continue;} var air=a.v-Wind; a.v-=(air.normalized*air.sqrMagnitude*(merc?.005f:.0175f)+Vector3.up*9.81f)*dt; a.t+=dt; }
+   sw.Restart(); for(int i=fs.Count-1;i>=0;i--){var a=fs[i]; if(a.t>a.burn){look.End(a.id); fs.RemoveAt(i);} else look.Move(a.id,a.p,a.v-Wind,Mathf.Sqrt(Mathf.Clamp01(1-a.t/a.burn)),dt);} if(!heli||FlareRotor.Hovers(v)<1) look.Plane(1,jp,jv-Wind,Vector3.up*(n<=2&&!heli?25:9.81f),heli?9000:merc?172645:n>2?60000:18000,heli?16:merc?75:n>2?40:13.5f,1.15f,wk,merc?ME:FE,merc?MT:FT,heli?0:merc?4:2,heli?1-FlareRotor.Hovers(v):0); look.Culling=Environment.GetEnvironmentVariable("NOCULL")==null; look.Only=c; look.Draw(c,-OFF,Wind,fl,now,dt); if(now>T-.5f){cpu+=sw.Elapsed.TotalMilliseconds;cpun++;} }
+  for(int i=0;i<F-1;i++) { if(near<=0&&i>F-150){ var pj=jp+jv*dt-OFF; HH=fs.Count>0?fs[Mathf.Min(1,fs.Count-1)].p-OFF:pj; idle.transform.position=view(pj).Item1; System.Threading.Thread.Sleep(n>2?4:0); } Step(idle); }
+  int W=time?2560:1600,H=W*9/16; var im=new Texture2D(W,H,TextureFormat.RGB24,false); var tiny=new Texture2D(1,1,TextureFormat.RGB24,false);
+  for(int q=0;q<Mathf.Max(1,seq);q++) { vq=q; var c=Cam(); c.fieldOfView=fov; var rt=new RenderTexture(W,H,24,RenderTextureFormat.ARGB32,RenderTextureReadWrite.sRGB); c.targetTexture=rt; var pn=jp+jv*dt-OFF; HH=fs.Count>0?fs[Mathf.Min(1,fs.Count-1)].p+fs[Mathf.Min(1,fs.Count-1)].v*dt-OFF:pn; var (e,l)=view(pn);
+   if(near>0){ var a=fs[1]; var ap=a.p+a.v*dt-OFF; var side=Vector3.Cross(a.v,Vector3.up).normalized; e=ap+side*near-a.v.normalized*near*.5f+Vector3.up*near*.15f; l=ap-a.v.normalized*near*.3f; }
+   c.transform.position=e; c.transform.LookAt(l); jet.position=pn; disc.position=pn+Vector3.up*2.5f; disc.rotation=Quaternion.Euler(v*.25f,0,0)*Quaternion.Euler(0,35,0); if(q>0) for(int g=1;g<gap;g++) Step(idle); Step(c); c.Render(); RenderTexture.active=rt; im.ReadPixels(new Rect(0,0,W,H),0,0); im.Apply(); File.WriteAllBytes(Out+name+(seq>0?"_"+q.ToString("00"):"")+".png",im.EncodeToPNG());
+   if(time){ void Flush(){RenderTexture.active=rt; tiny.ReadPixels(new Rect(0,0,1,1),0,0);} var ms=new double[2]; var c2=Cam(); c2.fieldOfView=fov; c2.targetTexture=rt; c2.transform.SetPositionAndRotation(c.transform.position,c.transform.rotation);
+    int dn=Environment.GetEnvironmentVariable("DBG")!=null?4:1; for(int dbg=0;dbg<dn;dbg++) { Shader.SetGlobalFloat("_Dbg",dbg); ms[0]=ms[1]=0;
+    for(int rep=0;rep<3;rep++) for(int k=0;k<2;k++){ var cc=k==0?c:c2; cc.Render(); Flush(); var s2=Stopwatch.StartNew(); for(int z=0;z<60;z++) { look.Only=k==0?c:idle; look.Draw(cc,Vector3.zero,Wind,fl,now,0f); cc.Render(); } Flush(); double m=s2.Elapsed.TotalMilliseconds/60; if(rep==0||m<ms[k]) ms[k]=m; }
+    Debug.Log($"RIBBON time {name}: graphics {ms[0]-ms[1]:0.00} ms (scene alone {ms[1]:0.00}), processor {cpu/cpun:0.000} ms, stretches {look.Stretches} shown {look.Shown}, burning {fs.Count} refused {fs.Count(q=>q.id<0)}, dbg {dbg}"); } Shader.SetGlobalFloat("_Dbg",0); UnityEngine.Object.DestroyImmediate(c2.gameObject); }
+   RenderTexture.active=null; UnityEngine.Object.DestroyImmediate(c.gameObject); rt.Release(); }
+  Debug.Log($"RIBBON shot {name}, stretches {look.Stretches}, made in {made} ms"); look.Dispose(); }
+} }

@@ -11,7 +11,8 @@ Shader "BetterFlares/RibbonSmoke" {
  #include "UnityCG.cginc"
  #include "RibbonCommon.cginc"
  struct Seg { float3 p0; float b0; float3 p1; float b1; float3 n0; float s0; float3 n1; float s1; float3 a0; float m0; float3 a1; float m1; float seed, id, wide, spare; float4 torn; };
- StructuredBuffer<Seg> _Segs; StructuredBuffer<uint> _Order; int _First; StructuredBuffer<uint> _SlotToHead; StructuredBuffer<float3> _SunIn;
+ StructuredBuffer<Seg> _Segs; StructuredBuffer<uint> _Order; int _First; StructuredBuffer<uint> _SlotToHead; struct SunIn { float2 sun; float left; float2 open; }; StructuredBuffer<SunIn> _SunIn;   // at both ends: sunlight; what other smoke leaves of the light
+
  Texture3D _Smoke, _Shade, _Flame; SamplerState sampler_Smoke, sampler_Shade, sampler_Flame;
  sampler2D _Wander;
  float4 _SmokeAge[16];          // two different pieces of trail: age, density scale, metres per repeat along the trail
@@ -25,7 +26,7 @@ Shader "BetterFlares/RibbonSmoke" {
   nointerpolation float4 L0 : A8; nointerpolation float4 L1 : A9;   // light of the other flares at both ends: mean direction, strength
   nointerpolation float4 H : A10;     // own head: position, strength
   nointerpolation float4 K : A11;  // kind (0 smoke, 1 head), head index, widening of far heads, distance;  smoke: which piece of trail, width factor, where the flame's own smoke ends
-  nointerpolation float2 soft : A13;  // how far torn smoke reaches past both ends, fading, while the next stretch takes over
+  nointerpolation float4 soft : A13;  // how far torn smoke reaches past both ends, fading, while the next stretch takes over
   nointerpolation float4 sun : A12;   // how much sun gets through the other trails, at both ends; how torn the smoke is there
  };
  // Trails are cut into stretches by planes. Where torn smoke is wide and its trail bends, the planes cross inside it and the cuts would show: there
@@ -47,17 +48,17 @@ Shader "BetterFlares/RibbonSmoke" {
    uint hi = ref & 0x7fffffffu; Head h=_Heads[hi]; float pace=Pace(h.speed); float3 b=Box(pace);
    float3 p = h.p+_Off; float dist=length(p); float grow = h.size, more = Soften(b.y*grow, dist*1.8)-b.y*grow, wide=b.y*grow+more;
    o.N0=o.N1=h.axis; o.P0 = p - h.axis*(b.z*grow + more); o.P1 = p + h.axis*((b.x-b.z)*grow + more);
-   o.U0=o.U1=normalize(cross(h.axis, abs(h.axis.y)<.9?float3(0,1,0):float3(1,0,0))); r0=r1=wide; o.ab=float4(0,0,b.y*grow,pace); o.mm=float4(h.heat,h.power,wide,h.seed); o.H=float4(p,h.power); o.K=float4(1,hi,wide/(b.y*grow),dist);
+   o.U0=o.U1=normalize(cross(h.axis, abs(h.axis.y)<.9?float3(0,1,0):float3(1,0,0))); r0=r1=wide; o.ab=float4(0,0,b.y*grow,pace); o.mm=float4(h.heat,h.power,wide,h.seed); o.H=float4(p,h.power); o.K=float4(1,hi,wide/(b.y*grow),dist); o.sun.xy=_SunIn[hi].sun;
   } else {
    Seg g=_Segs[ref]; float2 age = max(_Clock - float2(g.b0,g.b1), 0); float2 l0,l1; float3 up=float3(0,1,0);
    o.P0 = g.p0+_Off+up*2.6*(1-exp(-age.x/1.7))+Coarse(g.s0,g.seed,age.x,l0); o.P1 = g.p1+_Off+up*2.6*(1-exp(-age.y/1.7))+Coarse(g.s1,g.seed,age.y,l1);
    // the bends turn the trail as well, or its stretches would not fit together
-   float2 l2; o.N0=normalize(g.n0+(Coarse(g.s0+3,g.seed,age.x,l2)-Coarse(g.s0-3,g.seed,age.x,l2))/6); o.N1=normalize(g.n1+(Coarse(g.s1+3,g.seed,age.y,l2)-Coarse(g.s1-3,g.seed,age.y,l2))/6); float3 sunIn=_SunIn[ref]; o.sun=float4(sunIn.xy,g.torn.xy);
-   o.U0=g.a0; o.U1=g.a1; o.soft=.55*g.wide*g.torn.zw*saturate(g.torn.xy*5-.05)*float2(Radius(age.x),Radius(age.y))*(1+3.4*g.torn.xy);
+   float2 l2; o.N0=normalize(g.n0+(Coarse(g.s0+3,g.seed,age.x,l2)-Coarse(g.s0-3,g.seed,age.x,l2))/6); o.N1=normalize(g.n1+(Coarse(g.s1+3,g.seed,age.y,l2)-Coarse(g.s1-3,g.seed,age.y,l2))/6); SunIn sunIn=_SunIn[ref]; o.sun=float4(sunIn.sun,g.torn.xy); o.soft.zw=sunIn.open;
+   o.U0=g.a0; o.U1=g.a1; o.soft.xy=.55*g.wide*g.torn.zw*saturate(g.torn.xy*5-.05)*float2(Radius(age.x),Radius(age.y))*(1+3.4*g.torn.xy);
    r0=Soften(Radius(age.x)*g.wide*(1+3.4*g.torn.x),length(o.P0)); r1=Soften(Radius(age.y)*g.wide*(1+3.4*g.torn.y),length(o.P1)); float3 cd=normalize(o.P1-o.P0+o.N0*1e-4); float sag=(length(o.N0-cd)+length(o.N1-cd))*length(o.P1-o.P0)*.16;
    float2 fine = .26*saturate(age/.5)+.65*saturate(age/2.2); float2 thin=float2(r0,r1); r0=r1=max(r0*1.47+fine.x, r1*1.47+fine.y)+sag+max(o.soft.x*length(o.N0-cd),o.soft.y*length(o.N1-cd));
    o.ab=float4(g.b0,g.b1,g.s0,g.s1);
-   float2 load = float2(g.m0*(1+.5*l0.x*saturate(age.x)), g.m1*(1+.5*l1.x*saturate(age.y)))*_SmokeGain*sunIn.z*(1-smoothstep(_Life*.4,_Life,age))*lerp(1,1-smoothstep(_Life*.1,_Life*.6,age),g.torn.xy);   // torn smoke thins out sooner
+   float2 load = float2(g.m0*(1+.5*l0.x*saturate(age.x)), g.m1*(1+.5*l1.x*saturate(age.y)))*_SmokeGain*sunIn.left*(1-smoothstep(_Life*.4,_Life,age))*lerp(1,1-smoothstep(_Life*.1,_Life*.6,age),g.torn.xy);   // torn smoke thins out sooner
    // in a big salvo, trails right at the camera would each fill the screen: thin them out there
    load*=lerp(1,smoothstep(1,3.5,float2(length(o.P0),length(o.P1))/(float2(Radius(age.x),Radius(age.y))*(1+3.4*g.torn.xy))),saturate((1-_Steps)/.6));
    // and of many torn trails, whose haze runs together anyway, a fifth stands in for all
@@ -118,7 +119,7 @@ Shader "BetterFlares/RibbonSmoke" {
   float3 toLight=normalize(_ToSun+float3(0,.45,0));
   // light that is the same along this short piece of the ray
   float csun=dot(rd,_ToSun), ph1=lerp(1,Phase(csun,.6),.45), ph2=lerp(1,Phase(csun,.3),.3); float3 alb=lerp(float3(.93,.92,.90),float3(.80,.74,.66),exp(-ageM/.5));
-  float2 sun=float2(dot(_ToSun,m.u),dot(_ToSun,m.v)), up=float2(m.u.y,m.v.y); float sunA=dot(_ToSun,m.n); float share=saturate(dot(rd*tm-i.P0,m.n)/max(length(i.P1-i.P0),.01)), veil=lerp(i.sun.x,i.sun.y,share), open=lerp(.62,1,veil); float4 o4=lerp(i.L0,i.L1,saturate(dot(rd*tm-i.P0,m.n)/max(length(i.P1-i.P0),.01))); float3 other=normalize(o4.xyz+1e-4); float3 od=float3(dot(other,m.u),dot(other,m.v),dot(other,m.n));
+  float2 sun=float2(dot(_ToSun,m.u),dot(_ToSun,m.v)), up=float2(m.u.y,m.v.y); float sunA=dot(_ToSun,m.n); float share=saturate(dot(rd*tm-i.P0,m.n)/max(length(i.P1-i.P0),.01)), veil=lerp(i.sun.x,i.sun.y,share), open=lerp(.62,1,lerp(i.soft.z,i.soft.w,share)); float4 o4=lerp(i.L0,i.L1,saturate(dot(rd*tm-i.P0,m.n)/max(length(i.P1-i.P0),.01))); float3 other=normalize(o4.xyz+1e-4); float3 od=float3(dot(other,m.u),dot(other,m.v),dot(other,m.n));
   // The baked depth is read smoothly (its texels are as thick as the smoke is opaque); a second look at the smoke itself, a little
   // towards the light, gives the lumps their own shadows when they are near enough to be seen.
   float shl=max(tex-1,.6), near=saturate(pix/14-.4)*smoothstep(.45,.65,few)*(1-smoothstep(.3,.6,big))*(1-smoothstep(.1,.35,m.torn)); float2 sn=normalize(sun+.6*up+1e-4)*.16; float4 to2=float4(Turn(sn,m.turn.xy),Turn(sn,m.turn.zw));
@@ -163,7 +164,7 @@ Shader "BetterFlares/RibbonSmoke" {
   uint ca=min((uint)i.ab.w,2), cb=ca+1; float mix=i.ab.w-ca;
   float3 P=i.H.xyz, n=i.N0, u=i.U0, v=cross(n,u); float len0=dot(P-i.P0,n), len1=dot(i.P1-P,n); float pa=_Clock/_FlameBox[ca].w+seed*3.1, pb=_Clock/_FlameBox[cb].w+seed*3.1;
   float an=seed*40+_Clock*(2.7+3*frac(seed*9))*saturate(2.5-i.ab.w); float2 cs; sincos(an,cs.y,cs.x); float3 L=0; float T=1; float zero=lerp(_FlameBox[ca].z/_FlameBox[ca].x,_FlameBox[cb].z/_FlameBox[cb].x,mix);
-  float3 lit=float3(.80,.74,.66)*(_Sun*.2+_Sky*.24+_Ground*.15);
+  float3 lit=float3(.80,.74,.66)*(_Sun*i.sun.x*.2+_Sky*.24+_Ground*.15);
   [loop] for (int j=0;j<N;j++) { float3 p=rd*(t0+(j+dither)*ds)-P; float al=dot(p,n); float x = al<0 ? zero*(1+al/len0) : zero+(1-zero)*al/len1; float2 q=Turn(float2(dot(p,u),dot(p,v))/i.mm.z,cs);
    float2 g=0; if (mix<.99) g+=(1-mix)*FlameAt(ca,pa,float3(x,q)); if (mix>.01) g+=mix*FlameAt(cb,pb,float3(x,q));
    // glowing smoke: how bright follows from how hot, as a black body

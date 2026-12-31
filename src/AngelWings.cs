@@ -149,7 +149,7 @@ namespace BetterFlares
                 float back = (WingBack + UnityEngine.Random.Range(-5f, 5f)) * Mathf.Deg2Rad;
                 float side = stream == 0 ? -1f : 1f;
                 direction = frame.right * (side * Mathf.Cos(up) * Mathf.Cos(back)) + frame.up * Mathf.Sin(up) - frame.forward * (Mathf.Cos(up) * Mathf.Sin(back));
-                speed = settings.AngelSpeed.Value;
+                speed = settings.AngelSpeed.Value * FlareLoad.Force(aircraft);
             }
             else
             {
@@ -160,7 +160,7 @@ namespace BetterFlares
                 direction = -frame.up + frame.right * Mathf.Tan(UnityEngine.Random.Range(-TailSpread, TailSpread) * Mathf.Deg2Rad)
                     + frame.forward * Mathf.Tan(UnityEngine.Random.Range(-5f, 5f) * Mathf.Deg2Rad);
                 direction.Normalize();
-                speed = settings.AngelTailSpeed.Value;
+                speed = settings.AngelTailSpeed.Value * FlareLoad.Force(aircraft);
             }
             speed *= UnityEngine.Random.Range(SlowShare, FastShare);
             Rigidbody body = point.part.rb != null ? point.part.rb : aircraft.rb;

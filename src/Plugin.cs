@@ -12,7 +12,7 @@ namespace BetterFlares
     {
         public const string PluginGuid = "local.betterflares";
         public const string PluginName = "Better Flares";
-        public const string PluginVersion = "1.0.0";
+        public const string PluginVersion = "1.0.1";
 
         internal static ManualLogSource Log;
         private Harmony harmony;
@@ -30,6 +30,10 @@ namespace BetterFlares
 #endif
             typeof(AngelWingsPatch),
             typeof(AngelWingsHeatPatch),
+            typeof(FlareFillPatch),
+            typeof(FlareAttachPatch),
+            typeof(FlareRefillPatch),
+            typeof(FlareThrowPatch),
             typeof(FlareLookPatch),
             typeof(FlareFramePatch)
         };
@@ -65,6 +69,7 @@ namespace BetterFlares
         private void OnDestroy()
         {
             harmony?.UnpatchSelf();
+            FlareLoad.Restore();
             if (host != null) DestroyImmediate(host);   // brings back the game's own look
             foreach (AngelWingsProgram program in UnityEngine.Resources.FindObjectsOfTypeAll<AngelWingsProgram>())
                 if (program != null) Destroy(program);

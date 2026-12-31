@@ -11,8 +11,40 @@ namespace BetterFlares
         private const int Most = 8;
         private readonly Disc[] discs = new Disc[Most];
         private int count;
-        internal bool Any => count > 0;
-        internal void Clear() => count = 0;
+        internal bool Any => count > 0 || roughs > 0;
+        internal void Clear() { count = 0; roughs = 0; }
+
+        // The rough air under a main rotor and behind it at any speed: beaten by the blades, and torn once more by the body and its engines.
+        // In pictures of Black Hawks the smoke let out there is in shreds at once, while farther out the trails stay whole.
+        // Only the flares made for that helicopter ask for it (RibbonLook.Shreds).
+        private struct Beaten { public Vector3 At, Way; public float R, Speed; }
+        private readonly Beaten[] rough = new Beaten[Most];
+        private int roughs;
+
+        internal void Beat(Vector3 at, float radius, Vector3 airVel)
+        {
+            if (roughs >= Most || !(radius > 3f)) return;     // not tail rotors
+            float speed = airVel.magnitude; rough[roughs++] = new Beaten { At = at, Way = speed > 1f ? airVel / speed : Vector3.zero, R = radius, Speed = speed };
+        }
+
+        // How rough it is there, 0 to 1, and how that throws smoke about, in m/s.
+        internal float Shred(Vector3 p, float now, out Vector3 toss)
+        {
+            float most = 0f; toss = Vector3.zero;
+            for (int i = 0; i < roughs; i++)
+            {
+                ref Beaten b = ref rough[i]; Vector3 d = p - b.At; if (d.sqrMagnitude > 36f * b.R * b.R) continue;
+                float behind = -Vector3.Dot(d, b.Way); Vector3 off = d + b.Way * behind; float across = off.magnitude / b.R;
+                float along = behind > 0f ? Mathf.Exp(-behind / ((1f + 2f * Mathf.Clamp01(b.Speed / 40f)) * b.R)) : 1f - Step(0.5f, 1.2f, -behind / b.R);
+                most = Mathf.Max(most, along * (1f - Step(0.5f, 1.15f, across)));
+            }
+            if (most < 0.02f) return 0f;
+            Vector3 e = p * 0.38f; float w = now * 1.7f;
+            toss = (FlareWake.Eddy(e, w) + 0.6f * FlareWake.Eddy(e * 2.3f, w + 9f)) * (6f * most);
+            // Here more, there less: what is left are rags of all sizes, not one even haze.
+            float rag = Mathf.PerlinNoise(p.x * 0.7f + p.y * 0.5f, p.z * 0.7f - p.y * 0.4f + 47f);
+            return most * Mathf.Clamp(0.15f + 3f * (rag - 0.3f), 0.1f, 1.6f);
+        }
 
         // How much of a rotor's wash is still a column: from about 25 m/s it turns, by 45, into a wake like a wing's, which FlareWake has.
         internal static float Hovers(float speed) => 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(25f, 45f, speed));
@@ -37,6 +69,7 @@ namespace BetterFlares
         internal bool Near(Vector3 p)
         {
             for (int i = 0; i < count; i++) if ((p - discs[i].At).sqrMagnitude < discs[i].Reach2) return true;
+            for (int i = 0; i < roughs; i++) if ((p - rough[i].At).sqrMagnitude < 36f * rough[i].R * rough[i].R) return true;
             return false;
         }
 

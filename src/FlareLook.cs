@@ -22,7 +22,7 @@ namespace BetterFlares
             internal FlareHeat.State Heat;
             internal float Total, Age, Seed;
             internal int Id;
-            internal bool Begun;
+            internal bool Begun, BlackHawk;
         }
 
         // A plane whose wake stirs the smoke: one that launched simulated flares, or the player's own.
@@ -113,6 +113,29 @@ namespace BetterFlares
             hidden.Add(r);
         }
 
+        // Our Black Hawk (the UH-60 mod) drops a flare of its own, smaller and with a thinner trail. Known by the name the game keeps for its
+        // kind of aircraft, whoever flies it; without that mod no aircraft has this name.
+        internal const string BlackHawk = "UH60L";
+
+        private static bool IsBlackHawk(Aircraft aircraft) =>
+            aircraft != null && aircraft.definition != null && aircraft.definition.jsonKey == BlackHawk;
+
+        // Until it is there, or if it fails, that helicopter drops the usual flare.
+        private bool smallFailed;
+
+        private void Small()
+        {
+            if (smallFailed || !(look is TwoFlares two)) return;
+            two.SmallWidth = FlareHeat.Settings.BlackHawkWidth;
+            if (two.HasSmall || Encyclopedia.Lookup == null || !Encyclopedia.Lookup.ContainsKey(BlackHawk)) return;
+            try
+            {
+                assets.AddSmall(two);
+                if (two.HasSmall) Plugin.Log.LogInfo("The Black Hawk's own flares are ready.");
+            }
+            catch (Exception e) { smallFailed = true; Plugin.Log.LogWarning("The Black Hawk drops the usual flares: " + e); }
+        }
+
         internal static void Launched(IRFlare flare, Aircraft aircraft, Transform from)
         {
             FlareLook me = now;
@@ -123,7 +146,7 @@ namespace BetterFlares
             me.flares.Add(new Flare
             {
                 Game = flare, From = from, PlaneVel = plane, Thrown = flare.velocity - plane, Heat = heat,
-                Total = flare.burnTime, Seed = UnityEngine.Random.value
+                Total = flare.burnTime, Seed = UnityEngine.Random.value, BlackHawk = IsBlackHawk(aircraft)
             });
             me.Track(aircraft, Time.time + Mathf.Max(WakeSeconds, flare.burnTime + FlareHeat.Settings.LookSmokeSeconds.Value));
             if (me.look is NullLook) return;
@@ -147,6 +170,7 @@ namespace BetterFlares
                     extras = look as IFlareLookExtras;
                     Plugin.Log.LogInfo("Simulated flares are ready.");
                 }
+                Small();
                 Step();
             }
             catch (Exception e) { Fail(e); }
@@ -197,7 +221,9 @@ namespace BetterFlares
             if (main != null && !book.Empty)
             {
                 extras?.Tune(settings.LookSmokeAmount.Value, seconds, settings.FlareBrightness.Value / 2f, level.useVolumetricClouds);
+                Clouded(level, main, Time.unscaledTime);
                 FlareLight light = Lit(level);
+                RibbonLook.Ground = PhysicsLayers.StaticsMask;    // mountains and buildings shade the smoke
                 look.Draw(main, Datum.originPosition, wind, in light, clock, dt);
             }
             spent += Stopwatch.GetTimestamp() - t0;
@@ -225,7 +251,7 @@ namespace BetterFlares
                     f.Gap = f.From.GlobalPosition().AsVector3() - pos;
                     if (!FlareBook.Believable(f.Gap.magnitude, game.velocity.magnitude)) f.Gap = Vector3.zero;
                 }
-                f.Id = look.Begin(pos + f.Gap, game.velocity, f.Total, f.Seed);
+                f.Id = f.BlackHawk && look is TwoFlares two ? two.BeginSmall(pos + f.Gap, game.velocity, f.Total, f.Seed) : look.Begin(pos + f.Gap, game.velocity, f.Total, f.Seed);
                 f.Begun = true;
                 book.Began(f.Id);
                 float pop = UnityEngine.Random.value < settings.LookPops.Value ? UnityEngine.Random.Range(0.35f, 1f) : 0f;
@@ -419,6 +445,22 @@ namespace BetterFlares
             return FlareRules.Shown(settings.Fades ? heat : 1f, noise, heat, settings.FlareFlicker.Value);
         }
 
+        // The shadows of the clouds, as the game lays them over the world.
+        private readonly CloudShade shade = new CloudShade();
+        private Light shadeLamp;
+        private UniversalAdditionalLightData shadeData;
+
+        private void Clouded(LevelInfo level, Camera main, float time)
+        {
+            RibbonLook.Clouds = shade;
+            Light lamp = level.useVolumetricClouds ? level.GetActiveDirectLight() : null;
+            if (lamp != shadeLamp) { shadeLamp = lamp; shadeData = lamp != null ? lamp.GetComponent<UniversalAdditionalLightData>() : null; shade.Forget(); }
+            RenderTexture map = shadeData != null ? lamp.cookie as RenderTexture : null;
+            float floor = Datum.originPosition.y + level.cloudHeight - 250f;
+            shade.Update(map, lamp != null ? lamp.transform : null, shadeData != null ? shadeData.lightCookieOffset : default, shadeData != null ? shadeData.lightCookieSize : default,
+                Datum.originPosition, main.transform.position, floor, map != null ? floor + level.GetVolumetricCloudWeather().thickness : floor, time);
+        }
+
         // The light the game's own lit smoke gets (as in the Smoke Wake mod): its main light, dimmed under storm cloud, and
         // the sky's. Asked of the game, not of the shaders: theirs belongs to whichever camera drew last.
         private FlareLight Lit(LevelInfo level)
@@ -433,7 +475,8 @@ namespace BetterFlares
                 if (lamp.useColorTemperature && GraphicsSettings.lightsUseColorTemperature) sun *= Mathf.CorrelatedColorTemperatureToRGB(lamp.colorTemperature);
             }
             float gets = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-0.02f, 0.08f, to.y));
-            if (level.useVolumetricClouds) gets *= 1f - Mathf.InverseLerp(0.7f, 1f, level.GetVolumetricCloudWeather().baseCoverage);
+            // Without the map of cloud shadows, by the one figure for the whole sky.
+            if (level.useVolumetricClouds && !shade.On) gets *= 1f - Mathf.InverseLerp(0.7f, 1f, level.GetVolumetricCloudWeather().baseCoverage);
             RenderSettings.ambientProbe.Evaluate(ways, around);
             Color sky = around[0], ground = around[1];
             if (sky.maxColorComponent < 1e-4f) { sky = RenderSettings.ambientSkyColor.linear; ground = RenderSettings.ambientGroundColor.linear; }

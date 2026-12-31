@@ -13,7 +13,8 @@ A BepInEx 5 plugin for *Nuclear Option*: flares simulated in Blender, made to lo
 - **Angel wings**: on the C-75 Mercator, one press of the countermeasure button pours out an AC-130 style salvo.
   Single player only, and only for your own aircraft.
 
-Each flare decoys missiles exactly as in the base game: to a missile it ends when the game's own flare would, even though
+With the sliders below left at 1, aircraft carry and throw their flares as in the base game. Each flare decoys missiles exactly as in
+the base game: to a missile it ends when the game's own flare would, even though
 the flame burns on. Angel wings do launch more flares at once than the game does (24 of your ammunition in 1.2 seconds by
 default). The rest of the salvo is for show and does not decoy anything.
 
@@ -32,6 +33,8 @@ The pictures here are from a test scene, not from the game.
 | Setting | Default | |
 |---|---|---|
 | **Flares** | | |
+| `Flare amount` | 1 | how many flares aircraft carry, 0 to 5 times the game's own |
+| `Flare ejection force` | 1 | how hard flares are thrown out, 0 to 4 times the game's own |
 | `Brightness` | 2 | 1 = the game's own |
 | `Burn time` | 2 | 1 = the game's own; looks only |
 | `Flicker` | 1 | 0 = off |
@@ -43,6 +46,10 @@ The pictures here are from a test scene, not from the game.
 | **Angel wings** | | |
 | `Used by` | Mercator | `Off`, `Mercator` or `AllAircraft` |
 | `Salvo length` | 12 | each step uses 2 flares of your ammunition |
+
+`Flare amount` and `Flare ejection force` work in single player only, for AI aircraft too. A new amount counts from the next aircraft or rearm
+on. In the settings window each has a button that opens a list of all aircraft, those of other mods included. An aircraft follows
+the main slider until you move its own.
 
 Fine tuning is under `Advanced` in the file. In the
 [Configuration Manager](https://github.com/BepInEx/BepInEx.ConfigurationManager) window, tick "Advanced settings" to see it.

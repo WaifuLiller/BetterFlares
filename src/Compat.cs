@@ -47,8 +47,9 @@ namespace BetterFlares
 #if !PUBLIC_BUILD
             ("Missile", new[] { "targetID" }),
 #endif
-            ("FlareEjector", new[] { "ejectionPoints", "flarePrefab", "maxAmmo", "lastEjectionTime", "ejectionSound", "ejectionVolume" }),
+            ("FlareEjector", new[] { "ejectionPoints", "flarePrefab", "ammo", "ejectionVelocity", "ejectionGrouping", "maxAmmo", "lastEjectionTime", "ejectionSound", "ejectionVolume" }),
             ("Aircraft", new[] { "partsWithAero", "engines", "radarAlt", "definition" }), ("UnitDefinition", new[] { "width", "jsonKey" }),
+            ("PhysicsLayers", new[] { "StaticsMask" }),
             ("AeroPart", new[] { "WingArea", "LiftNormal", "CenterOfLift" }),
         };
 
@@ -62,7 +63,7 @@ namespace BetterFlares
 #else
             ("Unit", "AddIRSource"), ("Unit", "RemoveIRSource"),
 #endif
-            ("FlareEjector", "Fire"), ("Spawner", "SpawnLocal"), ("CountermeasureManager", "UpdateHUD"),
+            ("FlareEjector", "Fire"), ("FlareEjector", "Awake"), ("FlareEjector", "Rearm"), ("Countermeasure", "AttachToUnit"), ("Spawner", "SpawnLocal"), ("CountermeasureManager", "UpdateHUD"),
             ("FastMath", "NormalizedDirection"), ("FastMath", "Distance"), ("FastMath", "OutOfRange"),
             ("GlobalPositionExtensions", "GlobalPosition"), ("CameraStateManager", "LateUpdate"), ("LevelInfo", "GetWind"), ("LevelInfo", "GetActiveDirectLight"), ("LevelInfo", "GetVolumetricCloudWeather"),
             ("UnitPart", "IsDetached"),

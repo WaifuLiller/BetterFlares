@@ -16,6 +16,10 @@ namespace BetterFlares
     {
         // Looks, in the units of the light passed to Draw (sunlit white is about the sun's colour).
         internal float CoreGain = 60f, FlameGain = 34f, FlameWide = 1.05f, FlameLong = 1f, GlowGain = 2.5f, SparkGain = 14f, LightPower = 24f, SmokeGain = 1f, SmokeLife = 20f, Steps = 1f;
+        // Another kind of flare, with data of its own: how wide its trail is against the shader's own figure, how much smoke it gives, how long that
+        // stays, and how near it counts when it is as far away as other smoke. As they stand here: the flare that every aircraft drops.
+        internal float Width = 1f, Smoke = 1f, Lasts = 1f, Nearer = 0.998f;
+        internal bool Shreds;     // its smoke is torn to shreds at once in the rough air by a helicopter, and gone sooner
         internal Color FlareTint = new Color(1f, 0.52f, 0.2f);
 
         internal Camera Only = null;                       // for tests: draw in this camera alone
@@ -53,7 +57,7 @@ namespace BetterFlares
         private readonly int[] bucket = new int[Buckets + 1];
         private readonly ComputeBuffer segBuffer, headBuffer, slotBuffer, orderBuffer, sunBuffer;
         private readonly SmokeShade shade3 = new SmokeShade();
-        private readonly Vector2[] sunNow = new Vector2[MaxDone], sunGoal = new Vector2[MaxDone]; private readonly Vector3[] sunSend = new Vector3[MaxTrails + MaxDone];
+        private readonly Vector2[] sunNow = new Vector2[MaxDone], sunGoal = new Vector2[MaxDone]; private readonly SunIn[] sunSend = new SunIn[MaxTrails + MaxDone];
         private readonly float[] left = new float[MaxDone];   // 1, and down to 0 when its trail is dropped
         private Task shading; 
         private float[][] bend;                               // the long bends of the shader's _Wander, for Cull
@@ -98,7 +102,7 @@ namespace BetterFlares
             headBuffer = new ComputeBuffer(MaxTrails, Marshal.SizeOf(typeof(Head)));
             slotBuffer = new ComputeBuffer(MaxTrails, 4);
             orderBuffer = new ComputeBuffer(order.Length, 4);
-            sunBuffer = new ComputeBuffer(MaxTrails + MaxDone, 12);
+            sunBuffer = new ComputeBuffer(MaxTrails + MaxDone, 20);
             smokeMaterial.SetBuffer("_Segs", segBuffer); smokeMaterial.SetBuffer("_Heads", headBuffer); smokeMaterial.SetBuffer("_SlotToHead", slotBuffer); smokeMaterial.SetBuffer("_Order", orderBuffer); smokeMaterial.SetBuffer("_SunIn", sunBuffer);
             glowMaterial.SetBuffer("_Heads", headBuffer); glowMaterial.SetInt("_PerHead", 2 + Sparks + Bits); glowMaterial.SetInt("_Sparks", Sparks);
             popMaterial = new Material(glowMaterial) { hideFlags = HideFlags.HideAndDontSave }; popMaterial.SetBuffer("_Heads", headBuffer); popMaterial.SetInt("_PerHead", 0); 
@@ -178,9 +182,9 @@ namespace BetterFlares
             seed = Mathf.Repeat(Mathf.Sin(seed * 12.9898f + 1f) * 4375.8545f, 1f);
             float other = Mathf.Repeat(seed * 61.7f, 1f);
             ref Trail t = ref trails[slot];
-            t = new Trail { Used = true, Id = ++lastId, Air = vel, Thrown = vel, Speed = vel.magnitude, Born = clock, Load = Mathf.Lerp(0.6f, 1.45f, other), Clear = 1f, ClearGoal = 1f, Fine = LongestStretch, Last = -1, Chain = -1 };
+            t = new Trail { Used = true, Id = ++lastId, Air = vel, Thrown = vel, Speed = vel.magnitude, Born = clock, Load = Mathf.Lerp(0.6f, 1.45f, other) * Smoke, Clear = 1f, ClearGoal = 1f, Fine = LongestStretch, Last = -1, Chain = -1 };
             t.Live.P0 = t.Live.P1 = t.From = pos - anchor - drift; t.Live.N0 = t.Live.N1 = n; t.Live.A0 = t.Live.A1 = Across(n, Vector3.up);
-            t.Live.B0 = t.Live.B1 = clock; t.Live.S0 = t.Live.S1 = seed * 300f; t.Live.M0 = t.Live.M1 = 0f; t.Live.Seed = seed; t.Live.Id = slot; t.Live.Wide = Mathf.Lerp(0.75f, 1.3f, Mathf.Repeat(seed * 23.3f, 1f));
+            t.Live.B0 = t.Live.B1 = clock; t.Live.S0 = t.Live.S1 = seed * 300f; t.Live.M0 = t.Live.M1 = 0f; t.Live.Seed = seed; t.Live.Id = slot; t.Live.Wide = Mathf.Lerp(0.75f, 1.3f, Mathf.Repeat(seed * 23.3f, 1f)) * Width;
             burning.Add(slot);
             slotOf[t.Id] = slot;
             return t.Id;
@@ -211,6 +215,7 @@ namespace BetterFlares
                 int i = (first + count++) % MaxDone;
                 hidden[i] = false; left[i] = 1f; done[i] = t.Live; done0[i] = new SmokeShade.Piece { P0 = t.Live.P0, P1 = t.Live.P1, B0 = t.Live.B0, B1 = t.Live.B1, Load = 0.5f * (t.Live.M0 + t.Live.M1) }; mid[i] = (t.Live.P0 + t.Live.P1) * 0.5f; owner[i] = t.Id;
                 float shade = t.Last >= 0 ? sunNow[t.Last].y : 1f; sunNow[i] = sunGoal[i] = new Vector2(shade, shade); Join(ref t, i); t.Last = i;
+                lit[i] = litNow[i] = before[i] >= 0 ? litNow[before[i]] : 1f; unseen[i] = true; fresh.Enqueue(i);
             }
             t.Live.P0 = t.Live.P1; t.Live.N0 = t.Live.N1; t.Live.A0 = t.Live.A1; t.Live.B0 = t.Live.B1; t.Live.S0 = t.Live.S1; t.Live.M0 = t.Live.M1;
         }
@@ -229,7 +234,7 @@ namespace BetterFlares
 
         public void Tune(float smokeAmount, float smokeSeconds, float bright, bool volumetricClouds)
         {
-            SmokeGain = smokeAmount; SmokeLife = Mathf.Clamp(smokeSeconds, 1f, MostSmoke); brightness = bright; clouds = volumetricClouds;
+            SmokeGain = smokeAmount; SmokeLife = Mathf.Clamp(smokeSeconds * Lasts, 1f, MostSmoke); brightness = bright; clouds = volumetricClouds;
         }
 
         public void Launch(int id, Vector3 planeVel, Vector3 thrown, float pop)
@@ -299,6 +304,7 @@ namespace BetterFlares
             for (int b = 1; b <= Buckets; b++) bucket[b] += bucket[b - 1];
             for (int i = 0; i < items; i++) order[bucket[key[i]]++] = item[i];
             Shown = items;
+            if (dt > 0f && light.Sun.maxColorComponent > 0.001f) LookAtSun(mapToWorld, off, light.ToSun.normalized, dt);
             Shade(light.ToSun, alight, dt);
 
             if (alight > 0) { segBuffer.SetData(live, 0, 0, alight); headBuffer.SetData(heads, 0, 0, alight); }
@@ -339,7 +345,7 @@ namespace BetterFlares
                 if (to == from) continue;
                 FloatBits b; b.F = 0f; b.I = (Buckets - 1 - (slab * SlabKeys + SlabKeys / 2) + (127 << 6)) << 17;     // Add(), backwards
                 slabProps.SetInt(FirstId, from);
-                Graphics.DrawProcedural(smokeMaterial, new Bounds(eye + ahead * (Mathf.Sqrt(b.F) * 0.998f), Vector3.one * 100000f), MeshTopology.Triangles, 36, to - from, Only, slabProps, ShadowCastingMode.Off, false, 0);
+                Graphics.DrawProcedural(smokeMaterial, new Bounds(eye + ahead * (Mathf.Sqrt(b.F) * Nearer), Vector3.one * 100000f), MeshTopology.Triangles, 36, to - from, Only, slabProps, ShadowCastingMode.Off, false, 0);
                 from = to; Draws++;
             }
         }
@@ -366,7 +372,7 @@ namespace BetterFlares
         {
             Catch();
             if (wake == null || !anchored || !(strength > 0f)) return;
-            wake.Strength = strength; Vector3 at = pos - anchor - drift; rotors.Turn(at, up, radius, thrust, airVel, density, at.y - (pos.y - ground), strength);
+            wake.Strength = strength; Vector3 at = pos - anchor - drift; if (Shreds) rotors.Beat(at, radius, airVel); rotors.Turn(at, up, radius, thrust, airVel, density, at.y - (pos.y - ground), strength);
         }
 
         private void Join(ref Trail t, int i)
@@ -375,7 +381,7 @@ namespace BetterFlares
             if (t.Chain >= 0) after[t.Chain] = i; else Point(MaxDone + i, done[i].P0, done[i].N0, done[i].M0);
             Point(i, done[i].P1, done[i].N1, done[i].M1); t.Chain = i;
             t.Fine = inWake[i] == 0 ? LongestStretch : wake.Fine(inWake[i], where[i], done[i].P1, done[i].N1, LongestStretch);
-            if (rotors.Any && rotors.Near(done[i].P1)) t.Fine = Mathf.Min(t.Fine, 2f);
+            if (rotors.Any && rotors.Near(done[i].P1)) t.Fine = Mathf.Min(t.Fine, Shreds ? 1f : 2f);
         }
 
         private void Point(int n, Vector3 p, Vector3 dir, float smokeThere)
@@ -492,23 +498,25 @@ namespace BetterFlares
             {
                 if (inWake[n] == 0) air[n] = Vector3.zero;
                 else if (!wake.Air(inWake[n], where[n], p + air[n] * (0.5f * every * dt), clock, out air[n])) inWake[n] = 0;
+                if (Shreds) air[n] *= 0.25f;     // a rotor's wake is many small swirls, not the two large ones of a wing
                 float flow = air[n].magnitude, tear = 0f;
                 if (inWake[n] != 0)
                 {
                     float rate = wake.Churn(inWake[n], where[n], p, clock, out Vector3 toss); air[n] += toss;
                     tear = rate;
                 }
-                if (blown) { tear += rotors.Air(p, clock, out Vector3 wash); air[n] += wash; flow = air[n].magnitude; }
+                if (blown) { tear += rotors.Air(p, clock, out Vector3 wash); air[n] += wash; if (Shreds) { tear += 9f * rotors.Shred(p, clock, out Vector3 toss); air[n] += toss; } flow = air[n].magnitude; }
                 tears[n] = tear;
                 carried[n] += flow * every * dt;
             }
             if (tears[n] > 0f) torn[n] += (1f - torn[n]) * (1f - Mathf.Exp(-tears[n] * dt));
+            if (Shreds && torn[n] > 0.05f) load[n] *= Mathf.Exp(-0.25f * torn[n] * dt);
             p += air[n] * dt;
             return carried[n] > 0f;
         }
 
         // The radius of the smoke, as the shader has it.
-        private static float Wide(float age, float torn) => (0.15f + 0.65f * Mathf.Pow(Mathf.Max(age, 0.001f), 0.68f)) * (1f + 3.4f * torn);
+        private float Wide(float age, float torn) => Width * (0.15f + 0.65f * Mathf.Pow(Mathf.Max(age, 0.001f), 0.68f)) * (1f + 3.4f * torn);
 
         // The shared end of two stretches: turned to lie between them, and thinner where the air has drawn the trail out.
         private void Bend(int b, int i, ref Seg one, ref Seg two)
@@ -643,6 +651,40 @@ namespace BetterFlares
             }
         }
 
+        // Shadows of mountains and buildings: can the end of each stretch see the sun? One ray each: new stretches first, then all
+        // of them in turn, a few times a second. Never more than so many in a frame, so a big salvo is only slower to change.
+        internal static int Ground;                           // the layers that throw shadows; 0: none
+        internal static CloudShade Clouds;                    // and those of the clouds; null: none
+        private const int MostRays = 100;
+        private const float SunFar = 20000f, SunOften = 4f;   // m; times a second
+        private readonly float[] lit = new float[MaxDone], litNow = new float[MaxDone];   // 1 in the sun, 0 in shadow: as last seen, and as shown
+        private readonly bool[] unseen = new bool[MaxDone];
+        private readonly Queue<int> fresh = new Queue<int>();
+        private int nextRay;
+        private Vector3? world;
+        private float movedAt = -1f;
+
+        private void LookAtSun(Vector3 mapToWorld, Vector3 off, Vector3 toSun, float dt)
+        {
+            // The game moves its whole world now and then; what the rays meet follows with the next step of the physics.
+            if (world.HasValue && world.Value != mapToWorld) movedAt = Time.fixedTime;
+            world = mapToWorld;
+            if (Ground == 0 && Clouds == null || movedAt == Time.fixedTime || Clouds != null && !Clouds.Ready) return;
+            int rays = 0, again = Mathf.Min(count, Mathf.CeilToInt(count * SunOften * dt));
+            while (rays < MostRays && (fresh.Count > 0 || again > 0))
+            {
+                int i;
+                if (fresh.Count > 0) i = fresh.Dequeue();
+                else { again--; if (nextRay >= count) nextRay = 0; i = (first + nextRay++) % MaxDone; }
+                if (owner[i] == 0) continue;
+                rays++;
+                Vector3 p = done[i].P1 + off; p.y += 1.5f;    // clear of the ground a flare lies on
+                float sky = Clouds != null ? Clouds.At(p, mapToWorld) : 1f;
+                lit[i] = sky > 0.01f && Ground != 0 && Physics.Raycast(p, toSun, SunFar, Ground, QueryTriggerInteraction.Ignore) ? 0f : sky;
+                if (unseen[i]) { unseen[i] = false; litNow[i] = lit[i]; }
+            }
+        }
+
         // Trails shade each other: how much sun reaches both ends of every stretch, worked out beside the game a few times a second.
         private const float ShadeEvery = 0.1f, CullEvery = 0.03f; private float shadeAt = -9f, cullAt = -9f;     // seconds: not again in every frame
         private void Shade(Vector3 toSun, int alight, float dt)
@@ -653,19 +695,23 @@ namespace BetterFlares
                 int from = first, many = count; float time = clock, gain = SmokeGain, life = SmokeLife; Vector3 sun = toSun;
                 if (many > 60 && (clock - shadeAt >= ShadeEvery || clock < shadeAt)) { shadeAt = clock; shading = Task.Run(() => shade3.Run(done0, sunGoal, from, many, time, gain, life, sun)); }
             }
-            float step = 1f - Mathf.Exp(-dt * 4f);
+            float step = 1f - Mathf.Exp(-dt * 4f), soft = 1f - Mathf.Exp(-dt * 5f);
             int lo = int.MaxValue, hi = -1;
             for (int k = 0, i = first; k < count; k++)
             {
                 Vector2 v = sunNow[i], w = sunGoal[i]; v.x += (w.x - v.x) * step; v.y += (w.y - v.y) * step; sunNow[i] = v;
                 if (owner[i] < 0) { left[i] -= dt * 0.6f; if (left[i] <= 0f) { owner[i] = 0; done0[i].Load = 0f; } }
-                sunSend[MaxTrails + i] = new Vector3(v.x, v.y, left[i]);
+                litNow[i] += (lit[i] - litNow[i]) * soft; int b = before[i];
+                sunSend[MaxTrails + i] = new SunIn { Sun = new Vector2(v.x * litNow[b >= 0 ? b : i], v.y * litNow[i]), Left = left[i], Open = v };
                 if (i < lo) lo = i; if (i > hi) hi = i; if (++i == MaxDone) i = 0;
             }
-            for (int h = 0; h < alight; h++) { int last = trails[burning[h]].Last; float v = last >= 0 ? sunNow[last].y : 1f; sunSend[h] = new Vector3(v, v, 1f); }
+            for (int h = 0; h < alight; h++) { int last = trails[burning[h]].Last; float open = last >= 0 ? sunNow[last].y : 1f, v = last >= 0 ? open * litNow[last] : 1f; sunSend[h] = new SunIn { Sun = new Vector2(v, v), Left = 1f, Open = new Vector2(open, open) }; }
             if (alight > 0) sunBuffer.SetData(sunSend, 0, 0, alight);
             if (hi >= lo) sunBuffer.SetData(sunSend, MaxTrails + lo, MaxTrails + lo, hi - lo + 1);
         }
+
+        // As in RibbonSmoke.shader. Clouds and mountains take the sun away, but not the light of the sky as other smoke does.
+        private struct SunIn { public Vector2 Sun; public float Left; public Vector2 Open; }
 
         private readonly SmokeShade.Piece[] done0 = new SmokeShade.Piece[MaxDone];
 
@@ -691,7 +737,7 @@ namespace BetterFlares
         public void Clear()
         {
             try { Catch(); } catch (Exception) { }
-            stirLo = int.MaxValue; stirHi = -1;
+            stirLo = int.MaxValue; stirHi = -1; fresh.Clear(); nextRay = 0; world = null; movedAt = -1f;
             try { shading?.Wait(); } catch (Exception) { }
             shading = null;
             try { culling?.Wait(); } catch (Exception) { }

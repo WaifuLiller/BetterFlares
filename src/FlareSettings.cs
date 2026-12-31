@@ -4,6 +4,8 @@ namespace BetterFlares
 {
     internal sealed class FlareSettings
     {
+        public PerAircraft Amount { get; }
+        public PerAircraft Force { get; }
         public ConfigEntry<float> FlareBurnScale { get; }
         public ConfigEntry<float> FlareBrightness { get; }
         public ConfigEntry<float> FlareFlicker { get; }
@@ -13,6 +15,7 @@ namespace BetterFlares
         public ConfigEntry<bool> FlareHeatUntilBurnout { get; }
         public ConfigEntry<float> FlareLinger { get; }
         public ConfigEntry<float> AngelSmoke { get; }
+        public ConfigEntry<float> LookBlackHawk { get; }
 #endif
         public ConfigEntry<AngelWingsMode> AngelWings { get; }
         public ConfigEntry<float> AngelSpeed { get; }
@@ -33,9 +36,11 @@ namespace BetterFlares
 #if PUBLIC_BUILD
         public bool Fades => true;
         public float SalvoSmoke => 3f;
+        public float BlackHawkWidth => 1f;
 #else
         public bool Fades => FlareVisualFade.Value;
         public float SalvoSmoke => AngelSmoke.Value;
+        public float BlackHawkWidth => LookBlackHawk.Value;
 #endif
 
 #if PUBLIC_BUILD
@@ -46,6 +51,8 @@ namespace BetterFlares
             ConfigEntry<T> Add<T>(string section, string name, T value, string text, AcceptableValueBase range = null, bool advanced = false) =>
                 config.Bind(section, name, value, new ConfigDescription(text, range, new ConfigurationManagerAttributes { Order = order--, IsAdvanced = advanced }));
 
+            Amount = PerCraft(config, "Flares", true, () => order--);
+            Force = PerCraft(config, "Flares", false, () => order--);
             FlareBrightness = Add("Flares", "Brightness", 2f, "How bright flares are. 1 is the game's own.", new AcceptableValueRange<float>(1f, 4f));
             FlareBurnScale = Add("Flares", "Burn time", 2f, "How long flares burn. 1 is the game's own, 2 is twice as long. Looks only: to missiles a flare still ends when it does in the base game.",
                 new AcceptableValueRange<float>(1f, 4f));
@@ -73,6 +80,9 @@ namespace BetterFlares
 #else
         public FlareSettings(ConfigFile config)
         {
+            int order = 100;
+            Amount = PerCraft(config, "Flare load", true, () => order--);
+            Force = PerCraft(config, "Flare load", false, () => order--);
             FlareBurnScale = config.Bind("Flares", "BurnTimeScale", 2f,
                 new ConfigDescription("How much longer IR flares burn than in the base game (light, glow and smoke trail). 1 is the game's own; 2 (default) burns twice as long. " +
                     "With HeatUntilBurnout on, the longer burn also keeps the flare in your aircraft's heat for longer.",
@@ -139,17 +149,37 @@ namespace BetterFlares
             LookPops = config.Bind("Look", "SparkPops", 0.15f,
                 new ConfigDescription("How many launches come with a quick pop of burning sparks at the dispenser. 0.15 (default) is about one flare in seven, 0 is none, 1 is every one.",
                     new AcceptableValueRange<float>(0f, 1f)));
+            LookBlackHawk = config.Bind("Look", "BlackHawkSmokeWidth", 1f,
+                new ConfigDescription("How wide the smoke trails of the UH-60 Black Hawk mod's own flares are. 1 (default) is after real ones. Does nothing without that mod.",
+                    new AcceptableValueRange<float>(0.5f, 2f)));
             LookDebugLog = config.Bind("Look", "DebugLog", false, "Log how many flares and trails there are and what they cost, every ten seconds.");
         }
 #endif
+
+        // The main slider, and under it the list with one for each aircraft.
+        private static PerAircraft PerCraft(ConfigFile config, string section, bool amount, System.Func<int> order)
+        {
+            string name = amount ? "Flare amount" : "Flare ejection force";
+            ConfigEntry<float> main = config.Bind(section, name, 1f, new ConfigDescription(amount
+                ? "How many flares every aircraft carries. 1 is the game's own, 2 is twice as many, 0 is none. Counts from the next aircraft or rearm on. Single player only."
+                : "How hard flares are thrown out, for every aircraft. 1 is the game's own. Counts at once. Single player only.",
+                new AcceptableValueRange<float>(0f, amount ? FlareLoad.MostAmount : FlareLoad.MostForce), new ConfigurationManagerAttributes { Order = order() }));
+            var made = new PerAircraft(config, main, amount ? "Flare amount per aircraft" : "Flare ejection force per aircraft", name, amount ? FlareLoad.MostAmount : FlareLoad.MostForce,
+                amount ? AircraftList.Flares : AircraftList.Speed);
+            config.Bind(section, name + " list", false, new ConfigDescription("Only the button in the settings window that opens the list of aircraft. Does nothing here.", null,
+                new ConfigurationManagerAttributes { Order = order(), HideSettingName = true, HideDefaultButton = true, CustomDrawer = made.Draw }));
+            return made;
+        }
     }
-#if PUBLIC_BUILD
 
     // Read by the Configuration Manager plugin, by these names; without that plugin it does nothing.
     internal sealed class ConfigurationManagerAttributes
     {
         public int? Order;
         public bool? IsAdvanced;
+        public bool? Browsable;
+        public bool? HideSettingName;
+        public bool? HideDefaultButton;
+        public System.Action<ConfigEntryBase> CustomDrawer;
     }
-#endif
 }

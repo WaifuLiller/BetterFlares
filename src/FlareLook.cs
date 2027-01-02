@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
+using BepInEx;
 using HarmonyLib;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -51,7 +52,7 @@ namespace BetterFlares
         private IFlareLookExtras extras;
         private Transform origin;
         private Aircraft own;
-        private bool failed, wasOn, wakeFailed;
+        private bool failed, wasOn, wakeFailed, clear = true;     // clear: no flare and no smoke in the air
         private float nextTidy, nextLog;
         private long spent;
         private int frames;
@@ -64,16 +65,6 @@ namespace BetterFlares
             now = this;
             try { assets = new FlareAssets(); assets.Load(); }
             catch (Exception e) { Fail(e); }
-        }
-
-        // In the menus too, where the settings window may be open before the first flight.
-        private float nextAsk;
-
-        private void Update()
-        {
-            if (Time.unscaledTime < nextAsk) return;
-            nextAsk = Time.unscaledTime + 1f;
-            FlareHeat.Settings.BlackHawk(BlackHawkThere);
         }
 
         private void OnDestroy()
@@ -133,16 +124,28 @@ namespace BetterFlares
         private static bool BlackHawkThere => Encyclopedia.Lookup != null && Array.Exists(BlackHawks, Encyclopedia.Lookup.ContainsKey);
 
         // Until it is there, or if it fails, that helicopter drops the usual flare.
-        private bool smallFailed;
+        // Asked once as a mission loads, when all aircraft are known, and again only if one drops a flare without it: put in while the game runs.
+        private bool smallFailed, askSmall;
+        private Transform mission;
 
         private void Small()
         {
-            if (smallFailed || !(look is TwoFlares two)) return;
+            if (Datum.origin != null && Datum.origin != mission)
+            {
+                mission = Datum.origin;
+                askSmall = true;
+            }
+            if (!(look is TwoFlares two)) return;
             two.SmallWidth = FlareHeat.Settings.BlackHawkWidth;
-            if (two.HasSmall || !BlackHawkThere) return;
+            if (!askSmall) return;
+            bool there = BlackHawkThere;
+            FlareHeat.Settings.BlackHawk(there);
+            askSmall = false;
+            if (!there || two.HasSmall || smallFailed) return;
             try
             {
                 assets.AddSmall(two);
+                askSmall = assets.Unpacking;      // until that is done beside the game
                 if (two.HasSmall) Plugin.Log.LogInfo("The Black Hawk's own flares are ready.");
             }
             catch (Exception e) { smallFailed = true; Plugin.Log.LogWarning("The Black Hawk drops the usual flares: " + e); }
@@ -161,6 +164,7 @@ namespace BetterFlares
                 Total = flare.burnTime, Seed = UnityEngine.Random.value, BlackHawk = IsBlackHawk(aircraft)
             });
             me.Track(aircraft, Time.time + Mathf.Max(WakeSeconds, flare.burnTime + FlareHeat.Settings.LookSmokeSeconds.Value));
+            if (me.look is TwoFlares two && !two.HasSmall && IsBlackHawk(aircraft)) me.askSmall = true;
             if (me.look is NullLook) return;
             me.Hide(flare.flareParticles);
             me.Hide(flare.smokeParticles);
@@ -201,8 +205,9 @@ namespace BetterFlares
                 origin = Datum.origin;
                 if (!on || level == null || origin == null) return;
             }
-            if (flares.Count == 0 && book.Empty) { planes.Clear(); return; }
+            if (flares.Count == 0 && book.Empty) { planes.Clear(); clear = true; return; }
             wasOn = true;
+            if (clear) { clear = false; Shafts(true); }
             long t0 = Stopwatch.GetTimestamp();
 
             float dt = Time.deltaTime, clock = Time.time;   // both stand still while paused
@@ -225,7 +230,6 @@ namespace BetterFlares
             {
                 nextTidy = Time.unscaledTime + 3f;
                 hidden.RemoveAll(r => r == null);
-                Shafts(true);
             }
 
             CameraStateManager cameras = SceneSingleton<CameraStateManager>.i;
@@ -499,26 +503,35 @@ namespace BetterFlares
         }
 
         // Canopy Rain draws its far shafts of rain over all smoke, which has no depth. Drawn right after the game's clouds
-        // they stay behind it. Smoke Wake does the same, to the same value; asked now and then, as either may be reloaded.
+        // they stay behind it. Smoke Wake does the same, to the same value. Done once as the first flare
+        // comes into a clear sky, as either may have been reloaded since.
         private UnityEngine.Object rain;
         private FieldInfo rainShafts;
         private bool rainFailed;
+        private static readonly string[] RainMods = { "local.betterweather", "local.canopyrain" };
+
+        // Straight from the mod that draws the rain to its host object, which carries the rain.
+        private void FindRain()
+        {
+            foreach (string guid in RainMods)
+            {
+                BaseUnityPlugin plugin = OtherMods.Get(guid);
+                if (plugin == null) continue;
+                Type t = plugin.GetType().Assembly.GetType("CanopyRain.RainController");
+                FieldInfo shafts = t == null ? null : AccessTools.Field(t, "shafts"), host = AccessTools.Field(plugin.GetType(), "host");
+                if (shafts == null || host == null || !(host.GetValue(plugin) is GameObject on) || on == null) continue;
+                rain = on.GetComponent(t);
+                rainShafts = shafts;
+                if (rain != null) return;
+            }
+        }
 
         private void Shafts(bool behind)
         {
             if (rainFailed) return;
             try
             {
-                if (rain == null && behind)
-                    foreach (Assembly a in AppDomain.CurrentDomain.GetAssemblies())
-                    {
-                        if (rain != null) break;
-                        if (!a.GetName().Name.StartsWith("CanopyRain", StringComparison.Ordinal)) continue;
-                        Type t = a.GetType("CanopyRain.RainController");
-                        FieldInfo f = t == null ? null : AccessTools.Field(t, "shafts");
-                        if (f == null) continue;
-                        foreach (UnityEngine.Object o in Resources.FindObjectsOfTypeAll(t)) if (o != null) { rain = o; rainShafts = f; break; }
-                    }
+                if (rain == null && behind) FindRain();
                 if (rain == null || !(rainShafts.GetValue(rain) is ScriptableRenderPass pass)) return;
                 RenderPassEvent want = behind ? RenderPassEvent.BeforeRenderingTransparents + 2 : RenderPassEvent.AfterRenderingTransparents;
                 if (pass.renderPassEvent != want) pass.renderPassEvent = want;

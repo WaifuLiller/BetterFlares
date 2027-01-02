@@ -70,8 +70,9 @@ namespace BetterFlares
         // public static Stream BetterFlaresData(), the file still gzipped, or null. Neither mod needs the other.
         private const string Handover = "BetterFlaresData";
         private static readonly string[] BlackHawkMods = { "local.mh60", "local.uh60" };     // the second up to its 1.2.9
-        private float askAgain;
-        private bool saidNone;
+        private BaseUnityPlugin asked;
+
+        internal bool Unpacking => small != null;      // the Black Hawk's
 
         internal static MethodInfo Giver(Type plugin)
         {
@@ -79,30 +80,29 @@ namespace BetterFlares
             return m != null && typeof(Stream).IsAssignableFrom(m.ReturnType) ? m : null;
         }
 
-        // ScriptEngine hides the object its plugins sit on, and Unity's ordinary searches pass over hidden objects: this one does not.
-        internal static MethodInfo FindGiver()
+        internal static BaseUnityPlugin BlackHawkMod()
         {
-            foreach (BaseUnityPlugin plugin in Resources.FindObjectsOfTypeAll<BaseUnityPlugin>())
+            foreach (string guid in BlackHawkMods)
             {
-                if (Array.IndexOf(BlackHawkMods, plugin.Info?.Metadata?.GUID) < 0) continue;
-                MethodInfo giver = Giver(plugin.GetType());
-                if (giver != null) return giver;
+                BaseUnityPlugin plugin = OtherMods.Get(guid);
+                if (plugin != null) return plugin;
             }
             return null;
         }
 
-        // Unpacked beside the game, and made only in a game that has that helicopter. Ask again until it is there.
+        // Unpacked beside the game, and made only in a game that has that helicopter. Each Black Hawk mod is asked once: an older one has
+        // no data, but may be replaced by a newer one while the game runs.
         internal void AddSmall(TwoFlares look)
         {
             if (small == null)
             {
-                if (Time.unscaledTime < askAgain) return;
-                askAgain = Time.unscaledTime + 10f;           // an older Black Hawk has none: it may be replaced while the game runs
-                MethodInfo giver = FindGiver();
+                BaseUnityPlugin plugin = BlackHawkMod();
+                if (plugin == null || plugin == asked) return;
+                asked = plugin;
+                MethodInfo giver = Giver(plugin.GetType());
                 if (giver == null)
                 {
-                    if (!saidNone) Plugin.Log.LogInfo("No flare data found in the Black Hawk mod: it drops the usual flares for now.");
-                    saidNone = true;
+                    Plugin.Log.LogInfo("No flare data in the Black Hawk mod: it drops the usual flares.");
                     return;
                 }
                 small = Task.Run(() =>

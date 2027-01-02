@@ -12,7 +12,7 @@ namespace BetterFlares
     {
         public const string PluginGuid = "local.betterflares";
         public const string PluginName = "Better Flares";
-        public const string PluginVersion = "1.0.2";
+        public const string PluginVersion = "1.0.3";
 
         internal static ManualLogSource Log;
         private Harmony harmony;

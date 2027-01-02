@@ -68,7 +68,8 @@ namespace BetterFlares
 
         // The Black Hawk mod carries the data of its own flare, so that this one stays small. It hands it over by a method on its plugin class:
         // public static Stream BetterFlaresData(), the file still gzipped, or null. Neither mod needs the other.
-        private const string Handover = "BetterFlaresData", BlackHawkMod = "local.uh60";
+        private const string Handover = "BetterFlaresData";
+        private static readonly string[] BlackHawkMods = { "local.mh60", "local.uh60" };     // the second up to its 1.2.9
         private float askAgain;
         private bool saidNone;
 
@@ -83,7 +84,7 @@ namespace BetterFlares
         {
             foreach (BaseUnityPlugin plugin in Resources.FindObjectsOfTypeAll<BaseUnityPlugin>())
             {
-                if (plugin.Info?.Metadata?.GUID != BlackHawkMod) continue;
+                if (Array.IndexOf(BlackHawkMods, plugin.Info?.Metadata?.GUID) < 0) continue;
                 MethodInfo giver = Giver(plugin.GetType());
                 if (giver != null) return giver;
             }

@@ -15,7 +15,6 @@ namespace BetterFlares
         public ConfigEntry<bool> FlareHeatUntilBurnout { get; }
         public ConfigEntry<float> FlareLinger { get; }
         public ConfigEntry<float> AngelSmoke { get; }
-        public ConfigEntry<float> LookBlackHawk { get; }
 #endif
         public ConfigEntry<AngelWingsMode> AngelWings { get; }
         public ConfigEntry<float> AngelSpeed { get; }
@@ -36,12 +35,35 @@ namespace BetterFlares
 #if PUBLIC_BUILD
         public bool Fades => true;
         public float SalvoSmoke => 3f;
-        public float BlackHawkWidth => 1f;
 #else
         public bool Fades => FlareVisualFade.Value;
         public float SalvoSmoke => AngelSmoke.Value;
-        public float BlackHawkWidth => LookBlackHawk.Value;
 #endif
+
+        // Only for the Black Hawk mod's own flares: made once that helicopter is in the game, so that nobody without it has it in the settings
+        // window or the file. Should the helicopter go away again, the window hides it and the file keeps what was chosen.
+        private readonly ConfigFile file;
+        private readonly int blackHawkOrder;
+        private ConfigEntry<float> blackHawk;
+        private ConfigurationManagerAttributes blackHawkRow;
+        public float BlackHawkWidth => blackHawk != null ? blackHawk.Value : 1f;
+
+        internal void BlackHawk(bool there)
+        {
+            if (there && blackHawk == null)
+            {
+#if PUBLIC_BUILD
+                const string section = "Advanced", name = "Black Hawk smoke width";
+                blackHawkRow = new ConfigurationManagerAttributes { Order = blackHawkOrder, IsAdvanced = true };
+#else
+                const string section = "Look", name = "BlackHawkSmokeWidth";
+                blackHawkRow = new ConfigurationManagerAttributes();
+#endif
+                blackHawk = file.Bind(section, name, 1f, new ConfigDescription("How wide the smoke trails of the MH-60L Black Hawk's own flares are. 1 is after real ones.",
+                    new AcceptableValueRange<float>(0.5f, 2f), blackHawkRow));
+            }
+            if (blackHawkRow != null) blackHawkRow.Browsable = there;
+        }
 
 #if PUBLIC_BUILD
         // Few and plainly named. The fine tuning only shows in the settings window with "Advanced settings" ticked.
@@ -75,6 +97,8 @@ namespace BetterFlares
             AngelInterval = Add("Advanced", "Angel wings interval", 0.1f, "Seconds between the steps of a salvo.", new AcceptableValueRange<float>(0.04f, 1f), true);
             AngelSpeed = Add("Advanced", "Angel wings side speed", 70f, "How fast the side streams leave the aircraft, in m/s. Higher makes wider, flatter wings.", new AcceptableValueRange<float>(20f, 120f), true);
             AngelTailSpeed = Add("Advanced", "Angel wings tail speed", 60f, "How fast the tail stream leaves the aircraft, in m/s. Higher makes a longer tail.", new AcceptableValueRange<float>(5f, 120f), true);
+            blackHawkOrder = order--;
+            file = config;
             LookDebugLog = Add("Advanced", "Debug log", false, "Log how many flares and trails there are and what they cost, every ten seconds.", null, true);
         }
 #else
@@ -149,9 +173,7 @@ namespace BetterFlares
             LookPops = config.Bind("Look", "SparkPops", 0.15f,
                 new ConfigDescription("How many launches come with a quick pop of burning sparks at the dispenser. 0.15 (default) is about one flare in seven, 0 is none, 1 is every one.",
                     new AcceptableValueRange<float>(0f, 1f)));
-            LookBlackHawk = config.Bind("Look", "BlackHawkSmokeWidth", 1f,
-                new ConfigDescription("How wide the smoke trails of the UH-60 Black Hawk mod's own flares are. 1 (default) is after real ones. Does nothing without that mod.",
-                    new AcceptableValueRange<float>(0.5f, 2f)));
+            file = config;
             LookDebugLog = config.Bind("Look", "DebugLog", false, "Log how many flares and trails there are and what they cost, every ten seconds.");
         }
 #endif

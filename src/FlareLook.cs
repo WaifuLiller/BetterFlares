@@ -66,6 +66,16 @@ namespace BetterFlares
             catch (Exception e) { Fail(e); }
         }
 
+        // In the menus too, where the settings window may be open before the first flight.
+        private float nextAsk;
+
+        private void Update()
+        {
+            if (Time.unscaledTime < nextAsk) return;
+            nextAsk = Time.unscaledTime + 1f;
+            FlareHeat.Settings.BlackHawk(BlackHawkThere);
+        }
+
         private void OnDestroy()
         {
             if (now == this) now = null;
@@ -113,12 +123,14 @@ namespace BetterFlares
             hidden.Add(r);
         }
 
-        // Our Black Hawk (the UH-60 mod) drops a flare of its own, smaller and with a thinner trail. Known by the name the game keeps for its
+        // Our Black Hawk (the MH-60L mod) drops a flare of its own, smaller and with a thinner trail. Known by the name the game keeps for its
         // kind of aircraft, whoever flies it; without that mod no aircraft has this name.
-        internal const string BlackHawk = "UH60L";
+        private static readonly string[] BlackHawks = { "MH60L", "UH60L" };     // the second up to its 1.2.9
 
         private static bool IsBlackHawk(Aircraft aircraft) =>
-            aircraft != null && aircraft.definition != null && aircraft.definition.jsonKey == BlackHawk;
+            aircraft != null && aircraft.definition != null && Array.IndexOf(BlackHawks, aircraft.definition.jsonKey) >= 0;
+
+        private static bool BlackHawkThere => Encyclopedia.Lookup != null && Array.Exists(BlackHawks, Encyclopedia.Lookup.ContainsKey);
 
         // Until it is there, or if it fails, that helicopter drops the usual flare.
         private bool smallFailed;
@@ -127,7 +139,7 @@ namespace BetterFlares
         {
             if (smallFailed || !(look is TwoFlares two)) return;
             two.SmallWidth = FlareHeat.Settings.BlackHawkWidth;
-            if (two.HasSmall || Encyclopedia.Lookup == null || !Encyclopedia.Lookup.ContainsKey(BlackHawk)) return;
+            if (two.HasSmall || !BlackHawkThere) return;
             try
             {
                 assets.AddSmall(two);

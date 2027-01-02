@@ -150,7 +150,20 @@ namespace BetterFlares
         private ConfigEntry<float> Own(string key)
         {
             if (own.TryGetValue(key, out ConfigEntry<float> e)) return e;
-            return own[key] = config.Bind(section, Clean(key), FlareLoad.Follow, new ConfigDescription(what + " of this aircraft. -1 follows the main slider.",
+            e = own[key] = Made(key);
+            if (key == "MH60L")      // the Black Hawk's name since its 1.3.0: what was chosen for it under the old one moves over
+            {
+                ConfigEntry<float> old = Made("UH60L");
+                if (e.Value < 0f && old.Value >= 0f) e.Value = old.Value;
+                config.Remove(old.Definition);
+                if (config.SaveOnConfigSet) config.Save();
+            }
+            return e;
+        }
+
+        private ConfigEntry<float> Made(string key)
+        {
+            return config.Bind(section, Clean(key), FlareLoad.Follow, new ConfigDescription(what + " of this aircraft. -1 follows the main slider.",
                 new AcceptableValueRange<float>(FlareLoad.Follow, most), new ConfigurationManagerAttributes { Browsable = false }));
         }
 

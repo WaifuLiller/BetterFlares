@@ -2,7 +2,7 @@ using UnityEngine;
 
 namespace BetterFlares
 {
-    // The flare that every aircraft drops, and beside it the smaller one of our Black Hawk (the UH-60 mod): simulated on its own, with its own
+    // The flare that every aircraft drops, and beside it the smaller one of our Black Hawk (the MH-60L mod): simulated on its own, with its own
     // flame and smoke, after pictures of real ones. To the rest of the mod they are one renderer. The small one is only there once asked for.
     internal sealed class TwoFlares : IFlareLook, IFlareLookExtras
     {

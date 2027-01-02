@@ -3,7 +3,7 @@
     <TargetFramework>netstandard2.1</TargetFramework>
     <AssemblyName>BetterFlares</AssemblyName>
     <RootNamespace>BetterFlares</RootNamespace>
-    <Version>1.0.1</Version>
+    <Version>1.0.3</Version>
     <DebugType>portable</DebugType>
     <NoWarn>$(NoWarn);CS0436;MSB3277</NoWarn>
     <LangVersion>12</LangVersion>
